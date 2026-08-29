@@ -1,10 +1,10 @@
 import os
 from datetime import date, datetime
-from typing import Optional, List
+from typing import Optional
 
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
@@ -26,7 +26,17 @@ app.add_middleware(
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "sakin2026")
 
 
-# ---------------------- المصادقة (بسيطة للمرحلة الأولى) ----------------------
+# ---------------------- تقديم الواجهة ----------------------
+
+@app.get("/", response_class=HTMLResponse)
+def serve_frontend():
+    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
+    if os.path.exists(html_path):
+        return FileResponse(html_path, media_type="text/html")
+    return HTMLResponse("<h1>ساكن API running — index.html not found</h1>")
+
+
+# ---------------------- المصادقة ----------------------
 
 def require_auth(authorization: str = Header(default="")):
     token = authorization.replace("Bearer ", "").strip()
@@ -46,7 +56,7 @@ def login(body: LoginBody):
     return {"token": ADMIN_PASSWORD, "role": "manager"}
 
 
-# ---------------------- زرع البيانات الأولية (الشقتين) ----------------------
+# ---------------------- زرع البيانات الأولية ----------------------
 
 def seed_if_empty():
     db = SessionLocal()
@@ -64,25 +74,19 @@ def seed_if_empty():
             db.add_all([master, regular, hall])
             db.flush()
 
-            # غرفة ماستر: 4 سراير × 800
             for i in range(1, 5):
                 db.add(models.Bed(room_id=master.id, code=f"M{i}",
                                   position="single", default_price=800))
-
-            # غرفة عادية: 8 سراير دبل (4 وحدات × علوي/سفلي) × 500
             for i in range(1, 5):
                 db.add(models.Bed(room_id=regular.id, code=f"R{i}-سفلي",
                                   position="lower", default_price=500))
                 db.add(models.Bed(room_id=regular.id, code=f"R{i}-علوي",
                                   position="upper", default_price=500))
-
-            # الصالة: 14 سرير دبل (7 وحدات × علوي/سفلي) × 500
             for i in range(1, 8):
                 db.add(models.Bed(room_id=hall.id, code=f"S{i}-سفلي",
                                   position="lower", default_price=500))
                 db.add(models.Bed(room_id=hall.id, code=f"S{i}-علوي",
                                   position="upper", default_price=500))
-
         db.commit()
     finally:
         db.close()
@@ -194,7 +198,7 @@ def update_tenant(tenant_id: int, body: TenantBody,
     return {"ok": True}
 
 
-# ---------------------- العقود (تسكين / إخلاء) ----------------------
+# ---------------------- العقود ----------------------
 
 class ContractBody(BaseModel):
     tenant_id: int
@@ -246,7 +250,7 @@ def end_contract(contract_id: int, body: EndContractBody,
     return {"ok": True}
 
 
-# ---------------------- الدفعات والإيصالات ----------------------
+# ---------------------- الدفعات ----------------------
 
 def next_receipt_no(db: Session) -> str:
     year = datetime.utcnow().year
@@ -257,7 +261,7 @@ def next_receipt_no(db: Session) -> str:
 
 class PaymentBody(BaseModel):
     contract_id: int
-    month: str          # "2026-07"
+    month: str
     amount: float
     method: str = "cash"
     notes: str = ""
@@ -299,7 +303,6 @@ def list_payments(month: Optional[str] = None,
 
 @app.get("/api/late")
 def late_report(month: str, db: Session = Depends(get_db), _=Depends(require_auth)):
-    """المتأخرين: عقود نشطة بدون دفعة للشهر المحدد."""
     out = []
     contracts = db.query(models.Contract).filter_by(status="active").all()
     for c in contracts:
@@ -313,8 +316,6 @@ def late_report(month: str, db: Session = Depends(get_db), _=Depends(require_aut
     return out
 
 
-# ---------------------- ملخص شهري (أساس التسوية لاحقاً) ----------------------
-
 @app.get("/api/summary")
 def month_summary(month: str, db: Session = Depends(get_db), _=Depends(require_auth)):
     payments = db.query(models.Payment).filter_by(month=month).all()
@@ -325,11 +326,8 @@ def month_summary(month: str, db: Session = Depends(get_db), _=Depends(require_a
         "total_collected": total,
         "payments_count": len(payments),
         "active_contracts": active,
-        "late_count": len(late_report(month, db, True)),
     }
 
-
-# ---------------------- سجل النشاط ----------------------
 
 @app.get("/api/activity")
 def activity(limit: int = 100, db: Session = Depends(get_db), _=Depends(require_auth)):
@@ -338,7 +336,7 @@ def activity(limit: int = 100, db: Session = Depends(get_db), _=Depends(require_
     return [{"action": r.action, "at": r.created_at.isoformat()} for r in rows]
 
 
-# ---------------------- إيصال HTML قابل للطباعة/الحفظ PDF ----------------------
+# ---------------------- الإيصال ----------------------
 
 @app.get("/receipt/{payment_id}", response_class=HTMLResponse)
 def receipt_view(payment_id: int, db: Session = Depends(get_db)):
@@ -353,35 +351,30 @@ def receipt_view(payment_id: int, db: Session = Depends(get_db)):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>إيصال {p.receipt_no}</title>
 <style>
-  body {{ font-family: 'Segoe UI', Tahoma, Arial, sans-serif; background:#f4f4f4; margin:0; padding:20px; }}
-  .receipt {{ max-width:480px; margin:auto; background:#fff; border:1px solid #ddd;
-             border-radius:12px; padding:28px; }}
-  .head {{ text-align:center; border-bottom:2px solid #1a936f; padding-bottom:14px; margin-bottom:18px; }}
-  .head h1 {{ margin:0; color:#1a936f; font-size:26px; }}
-  .head p {{ margin:4px 0 0; color:#777; font-size:13px; }}
-  table {{ width:100%; border-collapse:collapse; }}
-  td {{ padding:9px 4px; border-bottom:1px dashed #e5e5e5; font-size:15px; }}
-  td:first-child {{ color:#666; width:42%; }}
-  .amount {{ text-align:center; margin:18px 0 6px; }}
-  .amount span {{ font-size:30px; font-weight:bold; color:#1a936f; }}
-  .foot {{ text-align:center; color:#999; font-size:12px; margin-top:16px; }}
-  .print-btn {{ display:block; margin:16px auto 0; padding:10px 26px; background:#1a936f;
-               color:#fff; border:none; border-radius:8px; font-size:15px; cursor:pointer; }}
-  @media print {{ .print-btn {{ display:none; }} body {{ background:#fff; }} }}
+  body{{font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:#f4f4f4;margin:0;padding:20px}}
+  .receipt{{max-width:480px;margin:auto;background:#fff;border:1px solid #ddd;border-radius:12px;padding:28px}}
+  .head{{text-align:center;border-bottom:2px solid #0e7c5a;padding-bottom:14px;margin-bottom:18px}}
+  .head h1{{margin:0;color:#0e7c5a;font-size:26px}}
+  .head p{{margin:4px 0 0;color:#777;font-size:13px}}
+  table{{width:100%;border-collapse:collapse}}
+  td{{padding:9px 4px;border-bottom:1px dashed #e5e5e5;font-size:15px}}
+  td:first-child{{color:#666;width:42%}}
+  .amount{{text-align:center;margin:18px 0 6px}}
+  .amount span{{font-size:30px;font-weight:bold;color:#0e7c5a}}
+  .foot{{text-align:center;color:#999;font-size:12px;margin-top:16px}}
+  .print-btn{{display:block;margin:16px auto 0;padding:10px 26px;background:#0e7c5a;color:#fff;border:none;border-radius:8px;font-size:15px;cursor:pointer}}
+  @media print{{.print-btn{{display:none}}body{{background:#fff}}}}
 </style>
 </head>
 <body>
 <div class="receipt">
-  <div class="head">
-    <h1>ساكن</h1>
-    <p>إيصال استلام إيجار</p>
-  </div>
+  <div class="head"><h1>ساكن</h1><p>إيصال استلام إيجار</p></div>
   <table>
     <tr><td>رقم الإيصال</td><td><b>{p.receipt_no}</b></td></tr>
     <tr><td>المستأجر</td><td>{c.tenant.name}</td></tr>
     <tr><td>السرير</td><td>{c.bed.code}</td></tr>
     <tr><td>عن شهر</td><td>{p.month}</td></tr>
-    <tr><td>طريقة الدفع</td><td>{"نقدي" if p.method == "cash" else ("تحويل" if p.method == "transfer" else p.method)}</td></tr>
+    <tr><td>طريقة الدفع</td><td>{"نقدي" if p.method=="cash" else ("تحويل" if p.method=="transfer" else p.method)}</td></tr>
     <tr><td>تاريخ الاستلام</td><td>{p.paid_at.strftime("%Y-%m-%d %H:%M")}</td></tr>
   </table>
   <div class="amount"><span>{p.amount:,.0f} درهم</span></div>
@@ -391,8 +384,3 @@ def receipt_view(payment_id: int, db: Session = Depends(get_db)):
 </body>
 </html>"""
     return HTMLResponse(html)
-
-
-@app.get("/")
-def root():
-    return {"app": "ساكن", "status": "running"}
