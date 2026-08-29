@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>ساكن — إدارة الشقق</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --green:#0e7c5a; --green-dark:#0a5c43; --green-light:#e6f4ef;
+  --red:#c0392b; --red-light:#fdecea;
+  --amber:#b7791f; --amber-light:#fdf3e0;
+  --ink:#1c2a25; --muted:#6b7a74; --line:#e3e9e6;
+  --bg:#f4f6f5; --card:#ffffff; --radius:14px;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{font-family:'Tajawal',system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100vh;padding-bottom:76px}
+button{font-family:inherit;cursor:pointer}
+input,select{font-family:inherit;font-size:16px}
+
+/* ---------- Header ---------- */
+header{background:var(--green);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:30}
+header h1{font-size:22px;font-weight:800;letter-spacing:.5px}
+.lang-btn{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:20px;padding:5px 14px;font-size:14px;font-weight:700}
+.logout-btn{background:none;border:none;color:rgba(255,255,255,.85);font-size:13px;margin-inline-start:10px}
+
+/* ---------- Layout ---------- */
+main{max-width:960px;margin:0 auto;padding:16px}
+.view{display:none}
+.view.active{display:block}
+h2{font-size:18px;font-weight:800;margin:6px 0 12px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:12px}
+
+/* ---------- Cards ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.stat .num{font-size:24px;font-weight:800;color:var(--green)}
+.stat .lbl{font-size:12px;color:var(--muted);margin-top:2px}
+
+/* ---------- Apartment / bed grid ---------- */
+.apt-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.apt-head .name{font-size:17px;font-weight:800}
+.occ-pill{background:var(--green-light);color:var(--green-dark);font-size:12px;font-weight:700;border-radius:20px;padding:4px 10px}
+.room{margin-top:12px}
+.room .room-name{font-size:13px;font-weight:700;color:var(--muted);margin-bottom:7px}
+.beds{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}
+.bed{border:none;border-radius:10px;padding:8px 6px;text-align:center;color:#fff;position:relative;min-height:58px;display:flex;flex-direction:column;justify-content:center;gap:2px;transition:transform .08s}
+.bed:active{transform:scale(.96)}
+.bed .code{font-weight:800;font-size:14px}
+.bed .who{font-size:11px;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bed.vacant{background:var(--green)}
+.bed.occupied{background:var(--red)}
+.bed.maintenance{background:#8a9490}
+.legend{display:flex;gap:14px;margin:4px 0 14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;vertical-align:-1px}
+.legend .l-v::before{background:var(--green)} .legend .l-o::before{background:var(--red)} .legend .l-m::before{background:#8a9490}
+
+/* ---------- Lists ---------- */
+.row{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.row .main-info{min-width:0}
+.row .t1{font-weight:700;font-size:15px}
+.row .t2{font-size:12px;color:var(--muted);margin-top:2px}
+.amount{font-weight:800;color:var(--green);font-size:16px;white-space:nowrap}
+.chip-btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 12px;font-size:13px;font-weight:700;color:var(--green-dark)}
+.chip-btn.warn{color:var(--red)}
+.empty{text-align:center;color:var(--muted);padding:30px 10px;font-size:14px}
+
+/* ---------- Bottom nav ---------- */
+nav{position:fixed;bottom:0;inset-inline:0;background:#fff;border-top:1px solid var(--line);display:flex;z-index:30;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:none;padding:9px 2px 7px;font-size:11px;font-weight:700;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:3px}
+nav button .ic{font-size:19px;line-height:1}
+nav button.active{color:var(--green)}
+
+/* ---------- Forms & modal ---------- */
+.field{margin-bottom:12px}
+.field label{display:block;font-size:13px;font-weight:700;margin-bottom:5px}
+.field input,.field select{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fff}
+.btn{width:100%;background:var(--green);color:#fff;border:none;border-radius:10px;padding:13px;font-size:16px;font-weight:800}
+.btn.secondary{background:#fff;color:var(--red);border:1px solid var(--red)}
+.btn:disabled{opacity:.6}
+.modal-bg{position:fixed;inset:0;background:rgba(20,30,26,.5);display:none;align-items:flex-end;justify-content:center;z-index:50}
+.modal-bg.open{display:flex}
+.modal{background:#fff;border-radius:18px 18px 0 0;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;padding:20px 18px 26px}
+@media(min-width:640px){.modal-bg{align-items:center}.modal{border-radius:18px}}
+.modal h3{font-size:17px;font-weight:800;margin-bottom:14px}
+.modal .close-x{float:inline-end;background:none;border:none;font-size:22px;color:var(--muted)}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:6px;padding:3px 8px;margin-bottom:10px}
+.tag.v{background:var(--green-light);color:var(--green-dark)}
+.tag.o{background:var(--red-light);color:var(--red)}
+
+/* ---------- Login ---------- */
+#login-view{max-width:380px;margin:12vh auto 0;padding:0 18px}
+#login-view .logo{text-align:center;font-size:44px;font-weight:800;color:var(--green);margin-bottom:4px}
+#login-view .tag-line{text-align:center;color:var(--muted);font-size:14px;margin-bottom:26px}
+
+.toast{position:fixed;top:14px;inset-inline:14px;background:var(--ink);color:#fff;border-radius:12px;padding:12px 16px;font-size:14px;font-weight:700;z-index:99;display:none;max-width:480px;margin-inline:auto;text-align:center}
+.toast.show{display:block}
+.receipt-link{display:block;text-align:center;margin-top:10px;color:var(--green-dark);font-weight:800;text-decoration:none;border:1.5px dashed var(--green);border-radius:10px;padding:11px}
+</style>
+</head>
+<body>
+
+<div class="toast" id="toast"></div>
+
+<!-- ================= LOGIN ================= -->
+<div id="login-view">
+  <div class="logo">ساكن</div>
+  <div class="tag-line" data-i18n="tagline">نظام إدارة شقق السراير</div>
+  <div class="card">
+    <div class="field">
+      <label data-i18n="password">كلمة المرور</label>
+      <input type="password" id="pw" autocomplete="current-password">
+    </div>
+    <button class="btn" id="login-btn" data-i18n="login">دخول</button>
+  </div>
+</div>
+
+<!-- ================= APP ================= -->
+<div id="app" style="display:none">
+<header>
+  <h1>ساكن</h1>
+  <div>
+    <button class="lang-btn" id="lang-btn">EN</button>
+    <button class="logout-btn" id="logout-btn" data-i18n="logout">خروج</button>
+  </div>
+</header>
+
+<main>
+  <!-- Dashboard -->
+  <section class="view active" id="view-dash">
+    <div class="stats" id="stats"></div>
+    <div class="legend">
+      <span class="l-v" data-i18n="vacant">شاغر</span>
+      <span class="l-o" data-i18n="occupied">مؤجّر</span>
+      <span class="l-m" data-i18n="maintenance">صيانة</span>
+    </div>
+    <div id="apartments"></div>
+  </section>
+
+  <!-- Tenants -->
+  <section class="view" id="view-tenants">
+    <h2 data-i18n="tenants">المستأجرين</h2>
+    <div id="tenants-list"></div>
+  </section>
+
+  <!-- Payments -->
+  <section class="view" id="view-payments">
+    <h2 data-i18n="payments">الدفعات</h2>
+    <div class="field"><input type="month" id="pay-month-filter"></div>
+    <div id="payments-list"></div>
+  </section>
+
+  <!-- Late -->
+  <section class="view" id="view-late">
+    <h2 data-i18n="late">المتأخرين</h2>
+    <div class="field"><input type="month" id="late-month"></div>
+    <div id="late-list"></div>
+  </section>
+
+  <!-- Activity -->
+  <section class="view" id="view-activity">
+    <h2 data-i18n="activity">سجل النشاط</h2>
+    <div id="activity-list"></div>
+  </section>
+</main>
+
+<nav>
+  <button data-view="dash" class="active"><span class="ic">🛏️</span><span data-i18n="nav_beds">السراير</span></button>
+  <button data-view="tenants"><span class="ic">👥</span><span data-i18n="nav_tenants">المستأجرين</span></button>
+  <button data-view="payments"><span class="ic">🧾</span><span data-i18n="nav_pay">الدفعات</span></button>
+  <button data-view="late"><span class="ic">⏰</span><span data-i18n="nav_late">المتأخرين</span></button>
+  <button data-view="activity"><span class="ic">📋</span><span data-i18n="nav_log">السجل</span></button>
+</nav>
+</div>
+
+<!-- ================= MODAL ================= -->
+<div class="modal-bg" id="modal-bg">
+  <div class="modal" id="modal"></div>
+</div>
+
+<script>
+/* ================= CONFIG ================= */
+const API = "https://web-production-f49d59.up.railway.app";
+
+/* ================= I18N ================= */
+const T = {
+  ar: {
+    tagline:"نظام إدارة شقق السراير", password:"كلمة المرور", login:"دخول", logout:"خروج",
+    wrong_pw:"كلمة المرور غير صحيحة", net_err:"تعذر الاتصال بالخادم",
+    vacant:"شاغر", occupied:"مؤجّر", maintenance:"صيانة",
+    nav_beds:"السراير", nav_tenants:"المستأجرين", nav_pay:"الدفعات", nav_late:"المتأخرين", nav_log:"السجل",
+    tenants:"المستأجرين", payments:"الدفعات", late:"المتأخرين", activity:"سجل النشاط",
+    beds_occupied:"سرير مؤجّر", occupancy:"نسبة الإشغال", expected:"الدخل المتوقع شهرياً", collected:"محصّل هذا الشهر",
+    aed:"درهم", bed:"السرير", assign:"تسكين مستأجر", tenant:"المستأجر", new_tenant:"➕ مستأجر جديد",
+    name:"الاسم", phone:"الهاتف", id_number:"رقم الهوية", monthly_rent:"الإيجار الشهري", deposit:"التأمين",
+    start_date:"تاريخ الدخول", save:"حفظ", confirm_assign:"تأكيد التسكين",
+    record_payment:"تسجيل دفعة", month:"عن شهر", amount:"المبلغ", method:"طريقة الدفع",
+    cash:"نقدي", transfer:"تحويل", pay_saved:"تم تسجيل الدفعة ✓", open_receipt:"🖨️ فتح الإيصال",
+    end_contract:"إخلاء السرير", end_date:"تاريخ الخروج", deposit_returned:"تم إرجاع التأمين",
+    yes:"نعم", no:"لا", confirm_end:"تأكيد الإخلاء", ended_ok:"تم الإخلاء ✓",
+    set_maintenance:"تحويل لصيانة", set_vacant:"إرجاع كشاغر", edit_price:"تعديل سعر السرير",
+    assigned_ok:"تم التسكين ✓", saved:"تم الحفظ ✓",
+    no_late:"لا يوجد متأخرين لهذا الشهر 🎉", no_data:"لا توجد بيانات بعد",
+    call:"اتصال", receipt:"إيصال", since:"منذ", rent:"الإيجار",
+    already_paid:"يوجد دفعة مسجلة لهذا الشهر", required:"أكمل الحقول المطلوبة",
+    tenant_no_bed:"بدون سرير", in_bed:"في السرير"
+  },
+  en: {
+    tagline:"Bed-space property management", password:"Password", login:"Sign in", logout:"Sign out",
+    wrong_pw:"Incorrect password", net_err:"Could not reach the server",
+    vacant:"Vacant", occupied:"Occupied", maintenance:"Maintenance",
+    nav_beds:"Beds", nav_tenants:"Tenants", nav_pay:"Payments", nav_late:"Overdue", nav_log:"Log",
+    tenants:"Tenants", payments:"Payments", late:"Overdue", activity:"Activity log",
+    beds_occupied:"beds occupied", occupancy:"Occupancy", expected:"Expected monthly income", collected:"Collected this month",
+    aed:"AED", bed:"Bed", assign:"Assign tenant", tenant:"Tenant", new_tenant:"➕ New tenant",
+    name:"Name", phone:"Phone", id_number:"ID number", monthly_rent:"Monthly rent", deposit:"Deposit",
+    start_date:"Move-in date", save:"Save", confirm_assign:"Confirm assignment",
+    record_payment:"Record payment", month:"For month", amount:"Amount", method:"Payment method",
+    cash:"Cash", transfer:"Transfer", pay_saved:"Payment recorded ✓", open_receipt:"🖨️ Open receipt",
+    end_contract:"End contract", end_date:"Move-out date", deposit_returned:"Deposit returned",
+    yes:"Yes", no:"No", confirm_end:"Confirm move-out", ended_ok:"Contract ended ✓",
+    set_maintenance:"Set to maintenance", set_vacant:"Set to vacant", edit_price:"Edit bed price",
+    assigned_ok:"Tenant assigned ✓", saved:"Saved ✓",
+    no_late:"No overdue tenants this month 🎉", no_data:"No data yet",
+    call:"Call", receipt:"Receipt", since:"since", rent:"Rent",
+    already_paid:"A payment already exists for this month", required:"Please fill the required fields",
+    tenant_no_bed:"No bed", in_bed:"in bed"
+  }
+};
+let lang = "ar";
+try { lang = localStorage.getItem("sakin_lang") || "ar"; } catch(e){}
+const t = k => (T[lang][k] || k);
+
+function applyLang(){
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.getElementById("lang-btn").textContent = lang === "ar" ? "EN" : "ع";
+  document.querySelectorAll("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
+}
+
+/* ================= STATE ================= */
+let token = "";
+try { token = localStorage.getItem("sakin_token") || ""; } catch(e){}
+let apartmentsData = [], tenantsData = [];
+const curMonth = () => new Date().toISOString().slice(0,7);
+const today = () => new Date().toISOString().slice(0,10);
+
+/* ================= API ================= */
+async function api(path, method="GET", body=null){
+  const res = await fetch(API + path, {
+    method,
+    headers: {"Content-Type":"application/json","Authorization":"Bearer "+token},
+    body: body ? JSON.stringify(body) : null
+  });
+  if(!res.ok){
+    const err = await res.json().catch(()=>({detail:t("net_err")}));
+    throw new Error(err.detail || t("net_err"));
+  }
+  return res.json();
+}
+
+function toast(msg){
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.classList.add("show");
+  setTimeout(()=>el.classList.remove("show"), 2600);
+}
+const fmt = n => Number(n).toLocaleString(lang==="ar"?"ar-EG":"en-US");
+
+/* ================= LOGIN ================= */
+async function doLogin(){
+  const pw = document.getElementById("pw").value.trim();
+  if(!pw) return;
+  const btn = document.getElementById("login-btn");
+  btn.disabled = true;
+  try{
+    const r = await fetch(API+"/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
+    if(!r.ok) throw new Error(t("wrong_pw"));
+    const data = await r.json();
+    token = data.token;
+    try{ localStorage.setItem("sakin_token", token); }catch(e){}
+    showApp();
+  }catch(e){ toast(e.message); }
+  btn.disabled = false;
+}
+
+function showApp(){
+  document.getElementById("login-view").style.display = "none";
+  document.getElementById("app").style.display = "block";
+  loadDash();
+}
+function logout(){
+  token = "";
+  try{ localStorage.removeItem("sakin_token"); }catch(e){}
+  location.reload();
+}
+
+/* ================= DASHBOARD ================= */
+async function loadDash(){
+  try{
+    const [apts, summary] = await Promise.all([
+      api("/api/apartments"),
+      api("/api/summary?month="+curMonth())
+    ]);
+    apartmentsData = apts;
+    renderStats(apts, summary);
+    renderApartments(apts);
+  }catch(e){
+    if(String(e.message).includes("مصرح") || String(e.message).toLowerCase().includes("unauthor")) logout();
+    else toast(e.message);
+  }
+}
+
+function renderStats(apts, summary){
+  const total = apts.reduce((s,a)=>s+a.beds_total,0);
+  const occ = apts.reduce((s,a)=>s+a.beds_occupied,0);
+  const expected = apts.reduce((s,a)=>s+a.expected_monthly_income,0);
+  document.getElementById("stats").innerHTML = `
+    <div class="stat"><div class="num">${fmt(occ)} / ${fmt(total)}</div><div class="lbl">${t("beds_occupied")}</div></div>
+    <div class="stat"><div class="num">${fmt(total? Math.round(occ/total*100):0)}%</div><div class="lbl">${t("occupancy")}</div></div>
+    <div class="stat"><div class="num">${fmt(expected)}</div><div class="lbl">${t("expected")} (${t("aed")})</div></div>
+    <div class="stat"><div class="num">${fmt(summary.total_collected)}</div><div class="lbl">${t("collected")} (${t("aed")})</div></div>`;
+}
+
+function renderApartments(apts){
+  document.getElementById("apartments").innerHTML = apts.map(apt => `
+    <div class="card">
+      <div class="apt-head">
+        <span class="name">${apt.name}</span>
+        <span class="occ-pill">${fmt(apt.beds_occupied)}/${fmt(apt.beds_total)} · ${fmt(apt.occupancy_pct)}%</span>
+      </div>
+      ${apt.rooms.map(room => `
+        <div class="room">
+          <div class="room-name">${room.name}</div>
+          <div class="beds">
+            ${room.beds.map(b => `
+              <button class="bed ${b.status==="maintenance" ? "maintenance" : (b.tenant ? "occupied" : "vacant")}"
+                      onclick="openBed(${b.id})">
+                <span class="code">${b.code}</span>
+                <span class="who">${b.tenant ? b.tenant : fmt(b.price)+" "+t("aed")}</span>
+              </button>`).join("")}
+          </div>
+        </div>`).join("")}
+    </div>`).join("");
+}
+
+function findBed(id){
+  for(const a of apartmentsData) for(const r of a.rooms) for(const b of r.beds)
+    if(b.id === id) return {...b, room:r.name, apt:a.name};
+  return null;
+}
+
+/* ================= BED MODAL ================= */
+function openModal(html){
+  document.getElementById("modal").innerHTML =
+    `<button class="close-x" onclick="closeModal()">✕</button>` + html;
+  document.getElementById("modal-bg").classList.add("open");
+}
+function closeModal(){ document.getElementById("modal-bg").classList.remove("open"); }
+document.getElementById("modal-bg").addEventListener("click", e => { if(e.target.id==="modal-bg") closeModal(); });
+
+async function openBed(id){
+  const b = findBed(id);
+  if(!b) return;
+  if(b.tenant){
+    openModal(`
+      <h3>${t("bed")} ${b.code} — ${b.apt}</h3>
+      <span class="tag o">${t("occupied")} · ${b.tenant}</span>
+      <div class="field"><label>${t("record_payment")} — ${t("month")}</label><input type="month" id="m-pay-month" value="${curMonth()}"></div>
+      <div class="field"><label>${t("amount")} (${t("aed")})</label><input type="number" id="m-pay-amount" inputmode="decimal"></div>
+      <div class="field"><label>${t("method")}</label>
+        <select id="m-pay-method"><option value="cash">${t("cash")}</option><option value="transfer">${t("transfer")}</option></select>
+      </div>
+      <button class="btn" onclick="submitPayment(${b.contract_id}, ${b.id})">${t("record_payment")}</button>
+      <div id="receipt-slot"></div>
+      <hr style="border:none;border-top:1px solid var(--line);margin:18px 0">
+      <div class="field"><label>${t("end_date")}</label><input type="date" id="m-end-date" value="${today()}"></div>
+      <div class="field"><label>${t("deposit_returned")}</label>
+        <select id="m-dep"><option value="1">${t("yes")}</option><option value="0">${t("no")}</option></select>
+      </div>
+      <button class="btn secondary" onclick="endContract(${b.contract_id})">${t("confirm_end")}</button>
+    `);
+    // prefill rent
+    try{
+      const tn = tenantsData.length ? tenantsData : await api("/api/tenants");
+      tenantsData = tn;
+    }catch(e){}
+    const contract = b; // monthly rent unknown here; leave for user, prefill with bed price
+    document.getElementById("m-pay-amount").value = b.price;
+  } else if(b.status === "maintenance"){
+    openModal(`
+      <h3>${t("bed")} ${b.code} — ${b.apt}</h3>
+      <span class="tag v">${t("maintenance")}</span>
+      <button class="btn" onclick="setBedStatus(${b.id}, 'vacant')">${t("set_vacant")}</button>
+    `);
+  } else {
+    try{ tenantsData = await api("/api/tenants"); }catch(e){ toast(e.message); return; }
+    const freeTenants = tenantsData.filter(x => !x.bed);
+    openModal(`
+      <h3>${t("assign")} — ${b.code} (${b.apt})</h3>
+      <span class="tag v">${t("vacant")} · ${fmt(b.price)} ${t("aed")}</span>
+      <div class="field"><label>${t("tenant")}</label>
+        <select id="m-tenant">
+          <option value="new">${t("new_tenant")}</option>
+          ${freeTenants.map(x=>`<option value="${x.id}">${x.name}</option>`).join("")}
+        </select>
+      </div>
+      <div id="new-tenant-fields">
+        <div class="field"><label>${t("name")} *</label><input id="m-name"></div>
+        <div class="field"><label>${t("phone")}</label><input id="m-phone" inputmode="tel"></div>
+        <div class="field"><label>${t("id_number")}</label><input id="m-idnum"></div>
+      </div>
+      <div class="field"><label>${t("monthly_rent")} (${t("aed")})</label><input type="number" id="m-rent" value="${b.price}" inputmode="decimal"></div>
+      <div class="field"><label>${t("deposit")} (${t("aed")})</label><input type="number" id="m-deposit" value="0" inputmode="decimal"></div>
+      <div class="field"><label>${t("start_date")}</label><input type="date" id="m-start" value="${today()}"></div>
+      <button class="btn" onclick="assignTenant(${b.id})">${t("confirm_assign")}</button>
+      <div style="height:10px"></div>
+      <button class="chip-btn" style="width:100%" onclick="setBedStatus(${b.id}, 'maintenance')">${t("set_maintenance")}</button>
+    `);
+    document.getElementById("m-tenant").addEventListener("change", e=>{
+      document.getElementById("new-tenant-fields").style.display = e.target.value==="new" ? "block" : "none";
+    });
+  }
+}
+
+async function assignTenant(bedId){
+  const sel = document.getElementById("m-tenant").value;
+  const rent = parseFloat(document.getElementById("m-rent").value);
+  const deposit = parseFloat(document.getElementById("m-deposit").value) || 0;
+  const start = document.getElementById("m-start").value;
+  if(!rent || !start){ toast(t("required")); return; }
+  try{
+    let tenantId = sel;
+    if(sel === "new"){
+      const name = document.getElementById("m-name").value.trim();
+      if(!name){ toast(t("required")); return; }
+      const r = await api("/api/tenants","POST",{
+        name, phone: document.getElementById("m-phone").value.trim(),
+        id_number: document.getElementById("m-idnum").value.trim(), notes:""
+      });
+      tenantId = r.id;
+    }
+    await api("/api/contracts","POST",{tenant_id:Number(tenantId), bed_id:bedId, start_date:start, monthly_rent:rent, deposit});
+    toast(t("assigned_ok")); closeModal(); loadDash();
+  }catch(e){ toast(e.message); }
+}
+
+async function submitPayment(contractId, bedId){
+  const month = document.getElementById("m-pay-month").value;
+  const amount = parseFloat(document.getElementById("m-pay-amount").value);
+  const method = document.getElementById("m-pay-method").value;
+  if(!month || !amount){ toast(t("required")); return; }
+  try{
+    const r = await api("/api/payments","POST",{contract_id:contractId, month, amount, method});
+    toast(t("pay_saved"));
+    document.getElementById("receipt-slot").innerHTML =
+      `<a class="receipt-link" target="_blank" href="${API}/receipt/${r.id}">${t("open_receipt")} — ${r.receipt_no}</a>`;
+    loadDash();
+  }catch(e){ toast(e.message); }
+}
+
+async function endContract(contractId){
+  const end = document.getElementById("m-end-date").value;
+  const dep = document.getElementById("m-dep").value === "1";
+  try{
+    await api(`/api/contracts/${contractId}/end`,"POST",{end_date:end, deposit_returned:dep});
+    toast(t("ended_ok")); closeModal(); loadDash();
+  }catch(e){ toast(e.message); }
+}
+
+async function setBedStatus(bedId, status){
+  try{
+    await api(`/api/beds/${bedId}`,"PATCH",{status});
+    toast(t("saved")); closeModal(); loadDash();
+  }catch(e){ toast(e.message); }
+}
+
+/* ================= TENANTS ================= */
+async function loadTenants(){
+  try{
+    tenantsData = await api("/api/tenants");
+    const el = document.getElementById("tenants-list");
+    if(!tenantsData.length){ el.innerHTML = `<div class="empty">${t("no_data")}</div>`; return; }
+    el.innerHTML = tenantsData.map(x=>`
+      <div class="row">
+        <div class="main-info">
+          <div class="t1">${x.name}</div>
+          <div class="t2">${x.bed ? t("in_bed")+" "+x.bed : t("tenant_no_bed")}${x.phone ? " · "+x.phone : ""}</div>
+        </div>
+        ${x.phone ? `<a class="chip-btn" href="tel:${x.phone}">${t("call")}</a>` : ""}
+      </div>`).join("");
+  }catch(e){ toast(e.message); }
+}
+
+/* ================= PAYMENTS ================= */
+async function loadPayments(){
+  const m = document.getElementById("pay-month-filter").value;
+  try{
+    const list = await api("/api/payments" + (m ? "?month="+m : ""));
+    const el = document.getElementById("payments-list");
+    if(!list.length){ el.innerHTML = `<div class="empty">${t("no_data")}</div>`; return; }
+    el.innerHTML = list.map(p=>`
+      <div class="row">
+        <div class="main-info">
+          <div class="t1">${p.tenant} — ${p.bed}</div>
+          <div class="t2">${p.receipt_no} · ${p.month}</div>
+        </div>
+        <span class="amount">${fmt(p.amount)} ${t("aed")}</span>
+        <a class="chip-btn" target="_blank" href="${API}/receipt/${p.id}">${t("receipt")}</a>
+      </div>`).join("");
+  }catch(e){ toast(e.message); }
+}
+
+/* ================= LATE ================= */
+async function loadLate(){
+  const m = document.getElementById("late-month").value || curMonth();
+  try{
+    const list = await api("/api/late?month="+m);
+    const el = document.getElementById("late-list");
+    if(!list.length){ el.innerHTML = `<div class="empty">${t("no_late")}</div>`; return; }
+    el.innerHTML = list.map(x=>`
+      <div class="row">
+        <div class="main-info">
+          <div class="t1">${x.tenant} — ${x.bed}</div>
+          <div class="t2">${t("rent")}: ${fmt(x.monthly_rent)} ${t("aed")}</div>
+        </div>
+        ${x.phone ? `<a class="chip-btn warn" href="tel:${x.phone}">${t("call")}</a>` : ""}
+      </div>`).join("");
+  }catch(e){ toast(e.message); }
+}
+
+/* ================= ACTIVITY ================= */
+async function loadActivity(){
+  try{
+    const list = await api("/api/activity");
+    const el = document.getElementById("activity-list");
+    if(!list.length){ el.innerHTML = `<div class="empty">${t("no_data")}</div>`; return; }
+    el.innerHTML = list.map(a=>`
+      <div class="row">
+        <div class="main-info">
+          <div class="t1" style="font-size:14px;font-weight:500">${a.action}</div>
+          <div class="t2">${new Date(a.at+"Z").toLocaleString(lang==="ar"?"ar-EG":"en-GB")}</div>
+        </div>
+      </div>`).join("");
+  }catch(e){ toast(e.message); }
+}
+
+/* ================= NAV ================= */
+document.querySelectorAll("nav button").forEach(btn=>{
+  btn.addEventListener("click", ()=>{
+    document.querySelectorAll("nav button").forEach(b=>b.classList.remove("active"));
+    btn.classList.add("active");
+    document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));
+    const v = btn.dataset.view;
+    document.getElementById("view-"+v).classList.add("active");
+    if(v==="dash") loadDash();
+    if(v==="tenants") loadTenants();
+    if(v==="payments") loadPayments();
+    if(v==="late") loadLate();
+    if(v==="activity") loadActivity();
+  });
+});
+
+/* ================= EVENTS ================= */
+document.getElementById("login-btn").addEventListener("click", doLogin);
+document.getElementById("pw").addEventListener("keydown", e=>{ if(e.key==="Enter") doLogin(); });
+document.getElementById("logout-btn").addEventListener("click", logout);
+document.getElementById("lang-btn").addEventListener("click", ()=>{
+  lang = lang==="ar" ? "en" : "ar";
+  try{ localStorage.setItem("sakin_lang", lang); }catch(e){}
+  applyLang(); loadDash();
+});
+document.getElementById("pay-month-filter").value = curMonth();
+document.getElementById("late-month").value = curMonth();
+document.getElementById("pay-month-filter").addEventListener("change", loadPayments);
+document.getElementById("late-month").addEventListener("change", loadLate);
+
+/* ================= INIT ================= */
+applyLang();
+if(token){ showApp(); }
+</script>
+</body>
+</html>
