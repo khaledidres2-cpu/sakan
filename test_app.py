@@ -31,7 +31,7 @@ def tenant(api, name="أحمد"):
     return api.post("/api/tenants", json={"name": name}).json()["id"]
 
 
-def contract(api, tenant_id, bed=1, start="2026-03-10", rent=700):
+def contract(api, tenant_id, bed=1, start="2026-03-01", rent=700):
     return api.post("/api/contracts", json={
         "tenant_id": tenant_id, "bed_id": bed, "start_date": start, "monthly_rent": rent})
 
@@ -112,10 +112,36 @@ def test_not_late_before_move_in(api):
 def test_debt_survives_move_out_and_can_be_paid(api):
     cid = contract(api, tenant(api)).json()["id"]
     assert api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-04-05"}).status_code == 200
-    assert late(api, "2026-04") == {cid: 700}
+    assert late(api, "2026-04") == {cid: 117}  # 700 × 5 ÷ 30
     assert late(api, "2026-05") == {}
     assert pay(api, cid, 700, "2026-05").status_code == 400
-    assert pay(api, cid, 700, "2026-04").status_code == 200
+    assert pay(api, cid, 117, "2026-04").status_code == 200
+    assert late(api, "2026-04") == {}
+
+
+@pytest.mark.parametrize("start,end,month,due", [
+    ("2026-04-25", None, "2026-04", 100),           # 6 أيام من 30
+    ("2026-04-25", None, "2026-05", 500),           # شهر كامل
+    ("2026-04-30", None, "2026-04", 17),            # يوم واحد
+    ("2026-01-01", "2026-04-15", "2026-04", 250),
+    ("2026-01-01", "2026-04-30", "2026-04", 500),   # خرج آخر يوم
+    ("2026-04-10", "2026-04-12", "2026-04", 50),    # دخل وخرج في نفس الشهر
+    ("2028-02-15", None, "2028-02", 259),           # سنة كبيسة: 15 من 29
+    ("2026-04-25", None, "2026-03", 0),
+    ("2026-01-01", "2026-04-15", "2026-05", 0),
+])
+def test_prorated_by_days(api, start, end, month, due):
+    cid = contract(api, tenant(api), start=start, rent=500).json()["id"]
+    if end:
+        api.post(f"/api/contracts/{cid}/end", json={"end_date": end})
+    assert api.get(f"/api/contracts/{cid}/balance?month={month}").json()["due"] == due
+
+
+def test_move_out_reports_overpayment(api):
+    cid = contract(api, tenant(api), start="2026-04-01", rent=600).json()["id"]
+    assert pay(api, cid, 600, "2026-04").status_code == 200
+    settlement = api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-04-10"}).json()
+    assert settlement == {"due": 200, "paid": 600, "remaining": 0, "overpaid": 400}
     assert late(api, "2026-04") == {}
 
 
@@ -140,7 +166,7 @@ def test_contract_rules(api):
     assert api.patch("/api/beds/1", json={"status": "vacant"}).status_code == 400
     assert api.patch("/api/beds/2", json={"status": "maintenance"}).status_code == 200
     assert contract(api, second, bed=2).status_code == 400
-    assert api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-03-09"}).status_code == 400
+    assert api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-02-28"}).status_code == 400
     assert api.post("/api/tenants", json={"name": "  "}).status_code == 422
 
 

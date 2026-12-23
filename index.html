@@ -207,7 +207,7 @@ const T = {
     call:"اتصال", receipt:"إيصال", since:"منذ", rent:"الإيجار",
     already_paid:"يوجد دفعة مسجلة لهذا الشهر", required:"أكمل الحقول المطلوبة",
     tenant_no_bed:"بدون سرير", in_bed:"في السرير",
-    paid:"مدفوع", remaining:"المتبقي", moved_out:"غادر"
+    paid:"مدفوع", remaining:"المتبقي", moved_out:"غادر", due:"المستحق", refund:"زائد يُرد للمستأجر", settlement:"تصفية شهر الخروج"
   },
   en: {
     tagline:"Bed-space property management", password:"Password", login:"Sign in", logout:"Sign out",
@@ -229,7 +229,7 @@ const T = {
     call:"Call", receipt:"Receipt", since:"since", rent:"Rent",
     already_paid:"A payment already exists for this month", required:"Please fill the required fields",
     tenant_no_bed:"No bed", in_bed:"in bed",
-    paid:"Paid", remaining:"Remaining", moved_out:"Moved out"
+    paid:"Paid", remaining:"Remaining", moved_out:"Moved out", due:"Due", refund:"Overpaid, refund to tenant", settlement:"Move-out month settlement"
   }
 };
 let lang = "ar";
@@ -375,6 +375,11 @@ function paymentForm(contractId, month){
       <div id="receipt-slot"></div>`;
 }
 
+function balanceText(b){
+  const last = b.overpaid ? `${t("refund")}: ${fmt(b.overpaid)}` : `${t("remaining")}: ${fmt(b.remaining)}`;
+  return `${t("due")}: ${fmt(b.due)} · ${t("paid")}: ${fmt(b.paid)} · ${last} ${t("aed")}`;
+}
+
 async function fillRemaining(contractId){
   const monthEl = document.getElementById("m-pay-month");
   const month = monthEl.value;
@@ -385,7 +390,7 @@ async function fillRemaining(contractId){
     if(document.getElementById("m-pay-month") !== monthEl || monthEl.value !== month) return;
     document.getElementById("m-pay-amount").value = b.remaining || "";
     document.getElementById("m-pay-balance").textContent =
-      `${t("paid")}: ${fmt(b.paid)} · ${t("remaining")}: ${fmt(b.remaining)} ${t("aed")}`;
+      balanceText(b);
   }catch(e){ toast(e.message); }
 }
 
@@ -494,8 +499,12 @@ async function endContract(contractId){
   const end = document.getElementById("m-end-date").value;
   const dep = document.getElementById("m-dep").value === "1";
   try{
-    await api(`/api/contracts/${contractId}/end`,"POST",{end_date:end, deposit_returned:dep});
-    toast(t("ended_ok")); closeModal(); loadDash();
+    const b = await api(`/api/contracts/${contractId}/end`,"POST",{end_date:end, deposit_returned:dep});
+    toast(t("ended_ok")); loadDash();
+    if(!b.remaining && !b.overpaid){ closeModal(); return; }
+    openModal(`<h3>${t("settlement")}</h3>
+      ${b.remaining ? paymentForm(contractId, end.slice(0,7)) : `<p>${balanceText(b)}</p>`}`);
+    if(b.remaining) fillRemaining(contractId);
   }catch(e){ toast(e.message); }
 }
 
@@ -553,7 +562,7 @@ async function loadLate(){
       <div class="row">
         <div class="main-info">
           <div class="t1">${esc(x.tenant)} — ${esc(x.bed)}${x.ended ? ` (${t("moved_out")})` : ""}</div>
-          <div class="t2">${t("remaining")}: ${fmt(x.remaining)} / ${fmt(x.monthly_rent)} ${t("aed")}</div>
+          <div class="t2">${t("remaining")}: ${fmt(x.remaining)} / ${fmt(x.due)} ${t("aed")}</div>
         </div>
         <button class="chip-btn" onclick="openLatePayment(${x.contract_id}, '${esc(m)}')">${t("record_payment")}</button>
         ${x.phone ? `<a class="chip-btn warn" href="tel:${esc(x.phone)}">${t("call")}</a>` : ""}
