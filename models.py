@@ -81,3 +81,9 @@ class ActivityLog(Base):
     id = Column(Integer, primary_key=True)
     action = Column(String(300), nullable=False)          # وصف العملية بالعربي
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+    key = Column(String(50), primary_key=True)
+    value = Column(Text, nullable=False)

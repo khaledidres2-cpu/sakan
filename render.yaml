@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: sakan
+    runtime: python
+    plan: free
+    region: frankfurt # اختر المنطقة نفسها في Neon، ولا يمكن تغييرها بعد الإنشاء
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: DATABASE_URL # رابط الاتصال من Neon
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

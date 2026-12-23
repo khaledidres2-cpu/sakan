@@ -1,29 +1,54 @@
+import calendar
 import os
 from datetime import date, datetime
-from typing import Optional
+from html import escape
+from typing import Annotated, Literal, Optional
 
-from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi import FastAPI, Depends, HTTPException, Header, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, FileResponse
-from pydantic import BaseModel
-from sqlalchemy.orm import Session, joinedload
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from database import Base, engine, get_db, SessionLocal
 import models
 
 Base.metadata.create_all(bind=engine)
 
+import security  # noqa: E402 — يقرأ مفتاح التوقيع من الجداول المُنشأة أعلاه
+
 app = FastAPI(title="ساكن - نظام إدارة شقق السراير")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "sakin2026")
+# ---------------------- التحقق من المدخلات ----------------------
+
+MONTH_PATTERN = r"^20\d{2}-(0[1-9]|1[0-2])$"
+Month = Annotated[str, StringConstraints(pattern=MONTH_PATTERN)]
+MonthQuery = Annotated[str, Query(pattern=MONTH_PATTERN)]
+Money = Annotated[float, Field(gt=0, le=10_000_000, allow_inf_nan=False)]
+MoneyOrZero = Annotated[float, Field(ge=0, le=10_000_000, allow_inf_nan=False)]
+
+FIELD_NAMES = {
+    "name": "الاسم", "phone": "الهاتف", "id_number": "رقم الهوية", "month": "الشهر",
+    "amount": "المبلغ", "method": "طريقة الدفع", "monthly_rent": "الإيجار الشهري",
+    "deposit": "التأمين", "start_date": "تاريخ الدخول", "end_date": "تاريخ الخروج",
+    "default_price": "سعر السرير", "status": "الحالة",
+}
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_input(_: Request, exc: RequestValidationError):
+    fields = {str(e["loc"][-1]) for e in exc.errors()}
+    names = "، ".join(sorted(FIELD_NAMES.get(f, f) for f in fields))
+    return JSONResponse(status_code=422, content={"detail": f"قيمة غير صالحة: {names}"})
 
 
 # ---------------------- تقديم الواجهة ----------------------
@@ -39,8 +64,7 @@ def serve_frontend():
 # ---------------------- المصادقة ----------------------
 
 def require_auth(authorization: str = Header(default="")):
-    token = authorization.replace("Bearer ", "").strip()
-    if token != ADMIN_PASSWORD:
+    if not security.token_is_valid(authorization.removeprefix("Bearer ").strip()):
         raise HTTPException(status_code=401, detail="غير مصرح")
     return True
 
@@ -50,10 +74,9 @@ class LoginBody(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: LoginBody):
-    if body.password != ADMIN_PASSWORD:
-        raise HTTPException(status_code=401, detail="كلمة المرور غير صحيحة")
-    return {"token": ADMIN_PASSWORD, "role": "manager"}
+def login(body: LoginBody, request: Request):
+    security.check_password(request, body.password)
+    return {"token": security.create_token(), "role": "manager"}
 
 
 # ---------------------- زرع البيانات الأولية ----------------------
@@ -133,16 +156,18 @@ def list_apartments(db: Session = Depends(get_db), _=Depends(require_auth)):
 
 
 class BedUpdate(BaseModel):
-    default_price: Optional[float] = None
-    status: Optional[str] = None
+    default_price: Optional[Money] = None
+    status: Optional[Literal["vacant", "maintenance"]] = None  # "occupied" يضبطها العقد فقط
 
 
 @app.patch("/api/beds/{bed_id}")
 def update_bed(bed_id: int, body: BedUpdate,
                db: Session = Depends(get_db), _=Depends(require_auth)):
-    bed = db.get(models.Bed, bed_id)
+    bed = db.get(models.Bed, bed_id, with_for_update=True)
     if not bed:
         raise HTTPException(404, "السرير غير موجود")
+    if body.status is not None and any(c.status == "active" for c in bed.contracts):
+        raise HTTPException(400, f"السرير {bed.code} مشغول بعقد نشط")
     if body.default_price is not None:
         log_action(db, f"تعديل سعر السرير {bed.code} من {bed.default_price} إلى {body.default_price}")
         bed.default_price = body.default_price
@@ -156,9 +181,9 @@ def update_bed(bed_id: int, body: BedUpdate,
 # ---------------------- المستأجرين ----------------------
 
 class TenantBody(BaseModel):
-    name: str
-    phone: str = ""
-    id_number: str = ""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+    phone: Annotated[str, StringConstraints(max_length=30)] = ""
+    id_number: Annotated[str, StringConstraints(max_length=50)] = ""
     notes: str = ""
 
 
@@ -178,7 +203,7 @@ def list_tenants(db: Session = Depends(get_db), _=Depends(require_auth)):
 
 @app.post("/api/tenants")
 def create_tenant(body: TenantBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    t = models.Tenant(**body.dict())
+    t = models.Tenant(**body.model_dump())
     db.add(t)
     log_action(db, f"إضافة مستأجر جديد: {body.name}")
     db.commit()
@@ -192,7 +217,7 @@ def update_tenant(tenant_id: int, body: TenantBody,
     t = db.get(models.Tenant, tenant_id)
     if not t:
         raise HTTPException(404, "المستأجر غير موجود")
-    for k, v in body.dict().items():
+    for k, v in body.model_dump().items():
         setattr(t, k, v)
     db.commit()
     return {"ok": True}
@@ -204,20 +229,25 @@ class ContractBody(BaseModel):
     tenant_id: int
     bed_id: int
     start_date: date
-    monthly_rent: float
-    deposit: float = 0
+    monthly_rent: Money
+    deposit: MoneyOrZero = 0
     notes: str = ""
 
 
 @app.post("/api/contracts")
 def create_contract(body: ContractBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    bed = db.get(models.Bed, body.bed_id)
-    tenant = db.get(models.Tenant, body.tenant_id)
+    bed = db.get(models.Bed, body.bed_id, with_for_update=True)
+    tenant = db.get(models.Tenant, body.tenant_id, with_for_update=True)
     if not bed or not tenant:
         raise HTTPException(404, "السرير أو المستأجر غير موجود")
     if any(c.status == "active" for c in bed.contracts):
         raise HTTPException(400, f"السرير {bed.code} مشغول بعقد نشط")
-    c = models.Contract(**body.dict())
+    if bed.status == "maintenance":
+        raise HTTPException(400, f"السرير {bed.code} تحت الصيانة")
+    current = next((c for c in tenant.contracts if c.status == "active"), None)
+    if current:
+        raise HTTPException(400, f"{tenant.name} ساكن حالياً في السرير {current.bed.code}")
+    c = models.Contract(**body.model_dump())
     bed.status = "occupied"
     db.add(c)
     log_action(db, f"تسكين {tenant.name} في السرير {bed.code} بإيجار {body.monthly_rent} درهم")
@@ -235,22 +265,56 @@ class EndContractBody(BaseModel):
 @app.post("/api/contracts/{contract_id}/end")
 def end_contract(contract_id: int, body: EndContractBody,
                  db: Session = Depends(get_db), _=Depends(require_auth)):
-    c = db.get(models.Contract, contract_id)
+    c = db.get(models.Contract, contract_id, with_for_update=True)
     if not c or c.status != "active":
         raise HTTPException(404, "لا يوجد عقد نشط بهذا الرقم")
+    if body.end_date < c.start_date:
+        raise HTTPException(400, f"تاريخ الخروج قبل تاريخ الدخول ({c.start_date})")
     c.status = "ended"
     c.end_date = body.end_date
     c.deposit_returned = body.deposit_returned
     if body.notes:
-        c.notes = (c.notes + "\n" + body.notes).strip()
+        c.notes = ((c.notes or "") + "\n" + body.notes).strip()
     c.bed.status = "vacant"
     dep = "مع إرجاع التأمين" if body.deposit_returned else "بدون إرجاع التأمين"
     log_action(db, f"إخلاء {c.tenant.name} من السرير {c.bed.code} ({dep})")
     db.commit()
-    return {"ok": True}
+    # تصفية شهر الخروج: قد يكون على المستأجر باقٍ أو له مبلغ زائد
+    return month_balance(c, body.end_date.strftime("%Y-%m"))
 
 
 # ---------------------- الدفعات ----------------------
+
+def month_due(c: models.Contract, month: str) -> float:
+    """المستحق عن الشهر بعدد أيام السكن، شاملاً يومي الدخول والخروج، مقرّباً لأقرب درهم."""
+    year, number = map(int, month.split("-"))
+    days_in_month = calendar.monthrange(year, number)[1]
+    first = max(c.start_date, date(year, number, 1))
+    last = min(c.end_date or date.max, date(year, number, days_in_month))
+    days = (last - first).days + 1
+    if days <= 0:
+        return 0
+    if days == days_in_month:
+        return c.monthly_rent
+    return round(c.monthly_rent * days / days_in_month)
+
+
+def month_balance(c: models.Contract, month: str) -> dict:
+    due = month_due(c, month)
+    paid = round(sum(p.amount for p in c.payments if p.month == month), 2)
+    return {"due": due, "paid": paid,
+            "remaining": max(round(due - paid, 2), 0),
+            "overpaid": max(round(paid - due, 2), 0)}
+
+
+@app.get("/api/contracts/{contract_id}/balance")
+def contract_balance(contract_id: int, month: MonthQuery,
+                     db: Session = Depends(get_db), _=Depends(require_auth)):
+    c = db.get(models.Contract, contract_id)
+    if not c:
+        raise HTTPException(404, "العقد غير موجود")
+    return month_balance(c, month)
+
 
 def next_receipt_no(db: Session) -> str:
     year = datetime.utcnow().year
@@ -261,31 +325,39 @@ def next_receipt_no(db: Session) -> str:
 
 class PaymentBody(BaseModel):
     contract_id: int
-    month: str
-    amount: float
-    method: str = "cash"
+    month: Month
+    amount: Money
+    method: Literal["cash", "transfer", "other"] = "cash"
     notes: str = ""
 
 
 @app.post("/api/payments")
 def create_payment(body: PaymentBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    c = db.get(models.Contract, body.contract_id)
+    c = db.get(models.Contract, body.contract_id, with_for_update=True)
     if not c:
         raise HTTPException(404, "العقد غير موجود")
-    existing = db.query(models.Payment).filter_by(
-        contract_id=body.contract_id, month=body.month).first()
-    if existing:
-        raise HTTPException(400, f"يوجد دفعة مسجلة لهذا الشهر بإيصال {existing.receipt_no}")
-    p = models.Payment(receipt_no=next_receipt_no(db), **body.dict())
+    balance = month_balance(c, body.month)
+    if balance["due"] == 0:
+        raise HTTPException(400, f"شهر {body.month} خارج مدة العقد")
+    remaining = balance["remaining"]
+    if remaining == 0:
+        raise HTTPException(400, f"إيجار شهر {body.month} مدفوع بالكامل")
+    if body.amount > remaining:
+        raise HTTPException(400, f"المبلغ أكبر من المتبقي لشهر {body.month}: {remaining:,.2f} درهم")
+    p = models.Payment(receipt_no=next_receipt_no(db), **body.model_dump())
     db.add(p)
     log_action(db, f"استلام {body.amount} درهم من {c.tenant.name} عن شهر {body.month} — إيصال {p.receipt_no}")
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # دفعة أخرى أخذت رقم الإيصال نفسه في نفس اللحظة
+        db.rollback()
+        raise HTTPException(409, "لم تُسجل الدفعة، حاول مرة أخرى")
     db.refresh(p)
-    return {"id": p.id, "receipt_no": p.receipt_no}
+    return {"id": p.id, "receipt_no": p.receipt_no, "receipt_url": security.receipt_url(p.id)}
 
 
 @app.get("/api/payments")
-def list_payments(month: Optional[str] = None,
+def list_payments(month: Annotated[Optional[str], Query(pattern=MONTH_PATTERN)] = None,
                   db: Session = Depends(get_db), _=Depends(require_auth)):
     q = db.query(models.Payment).options(
         joinedload(models.Payment.contract).joinedload(models.Contract.tenant),
@@ -298,26 +370,30 @@ def list_payments(month: Optional[str] = None,
         "amount": p.amount, "method": p.method,
         "paid_at": p.paid_at.isoformat(),
         "tenant": p.contract.tenant.name, "bed": p.contract.bed.code,
+        "receipt_url": security.receipt_url(p.id),
     } for p in q.all()]
 
 
 @app.get("/api/late")
-def late_report(month: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+def late_report(month: MonthQuery, db: Session = Depends(get_db), _=Depends(require_auth)):
     out = []
-    contracts = db.query(models.Contract).filter_by(status="active").all()
-    for c in contracts:
-        paid = any(p.month == month for p in c.payments)
-        if not paid:
+    contracts = db.query(models.Contract).options(
+        joinedload(models.Contract.tenant), joinedload(models.Contract.bed),
+        selectinload(models.Contract.payments)).all()
+    for c in contracts:  # تشمل العقود المنتهية حتى لا تضيع ديون المغادرين
+        balance = month_balance(c, month)
+        if balance["remaining"] > 0:
             out.append({
                 "contract_id": c.id, "tenant": c.tenant.name,
                 "phone": c.tenant.phone, "bed": c.bed.code,
-                "monthly_rent": c.monthly_rent,
+                "monthly_rent": c.monthly_rent, "ended": c.status == "ended",
+                **balance,
             })
     return out
 
 
 @app.get("/api/summary")
-def month_summary(month: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+def month_summary(month: MonthQuery, db: Session = Depends(get_db), _=Depends(require_auth)):
     payments = db.query(models.Payment).filter_by(month=month).all()
     total = sum(p.amount for p in payments)
     active = db.query(models.Contract).filter_by(status="active").count()
@@ -339,11 +415,14 @@ def activity(limit: int = 100, db: Session = Depends(get_db), _=Depends(require_
 # ---------------------- الإيصال ----------------------
 
 @app.get("/receipt/{payment_id}", response_class=HTMLResponse)
-def receipt_view(payment_id: int, db: Session = Depends(get_db)):
+def receipt_view(payment_id: int, sig: str = "", db: Session = Depends(get_db)):
+    if not security.receipt_signature_is_valid(payment_id, sig):
+        raise HTTPException(404, "الإيصال غير موجود")
     p = db.get(models.Payment, payment_id)
     if not p:
         raise HTTPException(404, "الإيصال غير موجود")
     c = p.contract
+    amount = f"{p.amount:,.2f}".removesuffix(".00")
     html = f"""<!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
@@ -371,13 +450,13 @@ def receipt_view(payment_id: int, db: Session = Depends(get_db)):
   <div class="head"><h1>ساكن</h1><p>إيصال استلام إيجار</p></div>
   <table>
     <tr><td>رقم الإيصال</td><td><b>{p.receipt_no}</b></td></tr>
-    <tr><td>المستأجر</td><td>{c.tenant.name}</td></tr>
-    <tr><td>السرير</td><td>{c.bed.code}</td></tr>
-    <tr><td>عن شهر</td><td>{p.month}</td></tr>
-    <tr><td>طريقة الدفع</td><td>{"نقدي" if p.method=="cash" else ("تحويل" if p.method=="transfer" else p.method)}</td></tr>
+    <tr><td>المستأجر</td><td>{escape(c.tenant.name)}</td></tr>
+    <tr><td>السرير</td><td>{escape(c.bed.code)}</td></tr>
+    <tr><td>عن شهر</td><td>{escape(p.month)}</td></tr>
+    <tr><td>طريقة الدفع</td><td>{"نقدي" if p.method=="cash" else ("تحويل" if p.method=="transfer" else escape(p.method))}</td></tr>
     <tr><td>تاريخ الاستلام</td><td>{p.paid_at.strftime("%Y-%m-%d %H:%M")}</td></tr>
   </table>
-  <div class="amount"><span>{p.amount:,.0f} درهم</span></div>
+  <div class="amount"><span>{amount} درهم</span></div>
   <div class="foot">هذا الإيصال صادر من نظام ساكن لإدارة الشقق</div>
   <button class="print-btn" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
 </div>
