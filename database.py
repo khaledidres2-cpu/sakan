@@ -1,5 +1,8 @@
 import os
-from sqlalchemy import create_engine
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -27,3 +30,12 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def migrate():
+    """يرقّي الجداول عند بدء التشغيل دون المساس بالبيانات."""
+    config = Config(os.path.join(os.path.dirname(os.path.abspath(__file__)), "alembic.ini"))
+    tables = inspect(engine).get_table_names()
+    if "contracts" in tables and "alembic_version" not in tables:
+        command.stamp(config, "0001")  # قاعدة أُنشئت قبل إضافة Alembic
+    command.upgrade(config, "head")

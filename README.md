@@ -20,3 +20,11 @@ ADMIN_PASSWORD=test uvicorn main:app --reload
 ```
 
 بدون `DATABASE_URL` تُستخدم قاعدة SQLite محلية. الاختبارات: `pytest`.
+
+## تعديل الجداول
+
+بعد تغيير `models.py` أنشئ ترقية، وستُطبّق تلقائياً عند بدء التشغيل:
+
+```bash
+alembic revision --autogenerate -m "وصف التغيير"
+```

@@ -54,6 +54,11 @@ h2{font-size:18px;font-weight:800;margin:6px 0 12px}
 .bed.vacant{background:var(--green)}
 .bed.occupied{background:var(--red)}
 .bed.maintenance{background:#8a9490}
+.bed.whole{width:100%}
+.room-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:7px}
+.room .room-head .room-name{margin-bottom:0}
+.room-head .chip-btn{padding:4px 10px;font-size:12px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));column-gap:10px}
 .legend{display:flex;gap:14px;margin:4px 0 14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:5px;vertical-align:-1px}
 .legend .l-v::before{background:var(--green)} .legend .l-o::before{background:var(--red)} .legend .l-m::before{background:#8a9490}
@@ -149,6 +154,14 @@ nav button.active{color:var(--green)}
   <!-- Payments -->
   <section class="view" id="view-payments">
     <h2 data-i18n="payments">الدفعات</h2>
+    <div class="card">
+      <h2 data-i18n="export_title">كشف الحسابات (Excel)</h2>
+      <div class="two">
+        <div class="field"><label data-i18n="from">من شهر</label><input type="month" id="exp-from"></div>
+        <div class="field"><label data-i18n="to">إلى شهر</label><input type="month" id="exp-to"></div>
+      </div>
+      <button class="btn" id="exp-btn" data-i18n="download">⬇️ تحميل الملف</button>
+    </div>
     <div class="field"><input type="month" id="pay-month-filter"></div>
     <div id="payments-list"></div>
   </section>
@@ -199,14 +212,16 @@ const T = {
     start_date:"تاريخ الدخول", save:"حفظ", confirm_assign:"تأكيد التسكين",
     record_payment:"تسجيل دفعة", month:"عن شهر", amount:"المبلغ", method:"طريقة الدفع",
     cash:"نقدي", transfer:"تحويل", pay_saved:"تم تسجيل الدفعة ✓", open_receipt:"🖨️ فتح الإيصال",
-    end_contract:"إخلاء السرير", end_date:"تاريخ الخروج", deposit_returned:"تم إرجاع التأمين",
+    end_contract:"إخلاء", end_date:"تاريخ الخروج", deposit_returned:"تم إرجاع التأمين",
     yes:"نعم", no:"لا", confirm_end:"تأكيد الإخلاء", ended_ok:"تم الإخلاء ✓",
     set_maintenance:"تحويل لصيانة", set_vacant:"إرجاع كشاغر", edit_price:"تعديل سعر السرير",
     assigned_ok:"تم التسكين ✓", saved:"تم الحفظ ✓",
     no_late:"لا يوجد متأخرين لهذا الشهر 🎉", no_data:"لا توجد بيانات بعد",
     call:"اتصال", receipt:"إيصال", since:"منذ", rent:"الإيجار",
     already_paid:"يوجد دفعة مسجلة لهذا الشهر", required:"أكمل الحقول المطلوبة",
-    tenant_no_bed:"بدون سرير", in_bed:"في السرير",
+    tenant_no_bed:"بدون سكن",
+    rent_room:"تأجير الغرفة كاملة", whole_room:"الغرفة كاملة", beds_word:"سراير",
+    export_title:"كشف الحسابات (Excel)", from:"من شهر", to:"إلى شهر", download:"⬇️ تحميل الملف",
     paid:"مدفوع", remaining:"المتبقي", moved_out:"غادر", due:"المستحق", refund:"زائد يُرد للمستأجر", settlement:"تصفية شهر الخروج"
   },
   en: {
@@ -228,7 +243,9 @@ const T = {
     no_late:"No overdue tenants this month 🎉", no_data:"No data yet",
     call:"Call", receipt:"Receipt", since:"since", rent:"Rent",
     already_paid:"A payment already exists for this month", required:"Please fill the required fields",
-    tenant_no_bed:"No bed", in_bed:"in bed",
+    tenant_no_bed:"Not housed",
+    rent_room:"Rent whole room", whole_room:"Whole room", beds_word:"beds",
+    export_title:"Accounts statement (Excel)", from:"From month", to:"To month", download:"⬇️ Download file",
     paid:"Paid", remaining:"Remaining", moved_out:"Moved out", due:"Due", refund:"Overpaid, refund to tenant", settlement:"Move-out month settlement"
   }
 };
@@ -248,8 +265,8 @@ function applyLang(){
 let token = "";
 try { token = localStorage.getItem("sakin_token") || ""; } catch(e){}
 let apartmentsData = [], tenantsData = [], lateData = [];
-const curMonth = () => new Date().toISOString().slice(0,7);
-const today = () => new Date().toISOString().slice(0,10);
+const today = () => new Date().toLocaleDateString("en-CA");  // YYYY-MM-DD بالتوقيت المحلي
+const curMonth = () => today().slice(0,7);
 
 /* ================= API ================= */
 async function api(path, method="GET", body=null){
@@ -334,7 +351,16 @@ function renderApartments(apts){
       </div>
       ${apt.rooms.map(room => `
         <div class="room">
-          <div class="room-name">${esc(room.name)}</div>
+          <div class="room-head">
+            <div class="room-name">${esc(room.name)}</div>
+            ${!room.contract && room.beds.length && room.beds.every(b=>!b.tenant && b.status!=="maintenance")
+              ? `<button class="chip-btn" onclick="openRoom(${room.id})">${t("rent_room")}</button>` : ""}
+          </div>
+          ${room.contract ? `
+          <button class="bed occupied whole" onclick="openRoom(${room.id})">
+            <span class="code">${esc(room.contract.tenant)}</span>
+            <span class="who">${t("whole_room")} · ${fmt(room.beds.length)} ${t("beds_word")} · ${fmt(room.contract.monthly_rent)} ${t("aed")}</span>
+          </button>` : `
           <div class="beds">
             ${room.beds.map(b => `
               <button class="bed ${b.status==="maintenance" ? "maintenance" : (b.tenant ? "occupied" : "vacant")}"
@@ -342,7 +368,7 @@ function renderApartments(apts){
                 <span class="code">${esc(b.code)}</span>
                 <span class="who">${b.tenant ? esc(b.tenant) : fmt(b.price)+" "+t("aed")}</span>
               </button>`).join("")}
-          </div>
+          </div>`}
         </div>`).join("")}
     </div>`).join("");
 }
@@ -396,43 +422,36 @@ async function fillRemaining(contractId){
 
 function openLatePayment(contractId, month){
   const x = lateData.find(l => l.contract_id === contractId);
-  openModal(`<h3>${esc(x.tenant)} — ${esc(x.bed)}</h3>${paymentForm(contractId, month)}`);
+  openModal(`<h3>${esc(x.tenant)} — ${esc(x.unit)}</h3>${paymentForm(contractId, month)}`);
   fillRemaining(contractId);
 }
 
 /* ================= BED DETAILS ================= */
-async function openBed(id){
-  const b = findBed(id);
-  if(!b) return;
-  if(b.tenant){
-    openModal(`
-      <h3>${t("bed")} ${esc(b.code)} — ${esc(b.apt)}</h3>
-      <span class="tag o">${t("occupied")} · ${esc(b.tenant)}</span>
-      ${paymentForm(b.contract_id, curMonth())}
+function openContract(title, tenant, contractId){
+  openModal(`
+      <h3>${title}</h3>
+      <span class="tag o">${t("occupied")} · ${esc(tenant)}</span>
+      ${paymentForm(contractId, curMonth())}
       <hr style="border:none;border-top:1px solid var(--line);margin:18px 0">
       <div class="field"><label>${t("end_date")}</label><input type="date" id="m-end-date" value="${today()}"></div>
       <div class="field"><label>${t("deposit_returned")}</label>
         <select id="m-dep"><option value="1">${t("yes")}</option><option value="0">${t("no")}</option></select>
       </div>
-      <button class="btn secondary" onclick="endContract(${b.contract_id})">${t("confirm_end")}</button>
+      <button class="btn secondary" onclick="endContract(${contractId})">${t("confirm_end")}</button>
     `);
-    fillRemaining(b.contract_id);
-  } else if(b.status === "maintenance"){
-    openModal(`
-      <h3>${t("bed")} ${esc(b.code)} — ${esc(b.apt)}</h3>
-      <span class="tag v">${t("maintenance")}</span>
-      <button class="btn" onclick="setBedStatus(${b.id}, 'vacant')">${t("set_vacant")}</button>
-    `);
-  } else {
-    try{ tenantsData = await api("/api/tenants"); }catch(e){ toast(e.message); return; }
-    const freeTenants = tenantsData.filter(x => !x.bed);
-    openModal(`
-      <h3>${t("assign")} — ${esc(b.code)} (${esc(b.apt)})</h3>
-      <span class="tag v">${t("vacant")} · ${fmt(b.price)} ${t("aed")}</span>
+  fillRemaining(contractId);
+}
+
+/* kind: "bed_id" أو "room_id" */
+async function openAssign(title, kind, id, price, extra=""){
+  try{ tenantsData = await api("/api/tenants"); }catch(e){ toast(e.message); return; }
+  openModal(`
+      <h3>${title}</h3>
+      <span class="tag v">${t("vacant")} · ${fmt(price)} ${t("aed")}</span>
       <div class="field"><label>${t("tenant")}</label>
         <select id="m-tenant">
           <option value="new">${t("new_tenant")}</option>
-          ${freeTenants.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}
+          ${tenantsData.filter(x => !x.unit).map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}
         </select>
       </div>
       <div id="new-tenant-fields">
@@ -440,39 +459,68 @@ async function openBed(id){
         <div class="field"><label>${t("phone")}</label><input id="m-phone" inputmode="tel"></div>
         <div class="field"><label>${t("id_number")}</label><input id="m-idnum"></div>
       </div>
-      <div class="field"><label>${t("monthly_rent")} (${t("aed")})</label><input type="number" id="m-rent" value="${b.price}" inputmode="decimal"></div>
+      <div class="field"><label>${t("monthly_rent")} (${t("aed")})</label><input type="number" id="m-rent" value="${price}" inputmode="decimal"></div>
       <div class="field"><label>${t("deposit")} (${t("aed")})</label><input type="number" id="m-deposit" value="0" inputmode="decimal"></div>
       <div class="field"><label>${t("start_date")}</label><input type="date" id="m-start" value="${today()}"></div>
-      <button class="btn" onclick="assignTenant(${b.id})">${t("confirm_assign")}</button>
-      <div style="height:10px"></div>
-      <button class="chip-btn" style="width:100%" onclick="setBedStatus(${b.id}, 'maintenance')">${t("set_maintenance")}</button>
+      <button class="btn" id="m-assign-btn" onclick="assignTenant('${kind}', ${id})">${t("confirm_assign")}</button>
+      ${extra}
     `);
-    document.getElementById("m-tenant").addEventListener("change", e=>{
-      document.getElementById("new-tenant-fields").style.display = e.target.value==="new" ? "block" : "none";
-    });
+  document.getElementById("m-tenant").addEventListener("change", e=>{
+    document.getElementById("new-tenant-fields").style.display = e.target.value==="new" ? "block" : "none";
+  });
+}
+
+function openBed(id){
+  const b = findBed(id);
+  if(!b) return;
+  if(b.tenant){
+    openContract(`${t("bed")} ${esc(b.code)} — ${esc(b.apt)}`, b.tenant, b.contract_id);
+  } else if(b.status === "maintenance"){
+    openModal(`
+      <h3>${t("bed")} ${esc(b.code)} — ${esc(b.apt)}</h3>
+      <span class="tag v">${t("maintenance")}</span>
+      <button class="btn" onclick="setBedStatus(${b.id}, 'vacant')">${t("set_vacant")}</button>
+    `);
+  } else {
+    openAssign(`${t("assign")} — ${esc(b.code)} (${esc(b.apt)})`, "bed_id", b.id, b.price, `
+      <div style="height:10px"></div>
+      <button class="chip-btn" style="width:100%" onclick="setBedStatus(${b.id}, 'maintenance')">${t("set_maintenance")}</button>`);
   }
 }
 
-async function assignTenant(bedId){
+function openRoom(id){
+  const apt = apartmentsData.find(a => a.rooms.some(r => r.id === id));
+  const room = apt.rooms.find(r => r.id === id);
+  if(room.contract){
+    openContract(`${esc(room.name)} — ${esc(apt.name)}`, room.contract.tenant, room.contract.id);
+  } else {
+    openAssign(`${t("rent_room")} — ${esc(room.name)} (${esc(apt.name)})`, "room_id", id,
+      room.beds.reduce((sum,b)=>sum+b.price, 0));
+  }
+}
+
+async function assignTenant(kind, id){
   const sel = document.getElementById("m-tenant").value;
   const rent = parseFloat(document.getElementById("m-rent").value);
   const deposit = parseFloat(document.getElementById("m-deposit").value) || 0;
   const start = document.getElementById("m-start").value;
-  if(!rent || !start){ toast(t("required")); return; }
+  const name = document.getElementById("m-name").value.trim();
+  if(!rent || !start || (sel === "new" && !name)){ toast(t("required")); return; }
+  const btn = document.getElementById("m-assign-btn");
+  btn.disabled = true;
   try{
     let tenantId = sel;
     if(sel === "new"){
-      const name = document.getElementById("m-name").value.trim();
-      if(!name){ toast(t("required")); return; }
       const r = await api("/api/tenants","POST",{
         name, phone: document.getElementById("m-phone").value.trim(),
         id_number: document.getElementById("m-idnum").value.trim(), notes:""
       });
       tenantId = r.id;
     }
-    await api("/api/contracts","POST",{tenant_id:Number(tenantId), bed_id:bedId, start_date:start, monthly_rent:rent, deposit});
+    await api("/api/contracts","POST",{tenant_id:Number(tenantId), [kind]:id, start_date:start, monthly_rent:rent, deposit});
     toast(t("assigned_ok")); closeModal(); loadDash();
   }catch(e){ toast(e.message); }
+  btn.disabled = false;
 }
 
 async function submitPayment(contractId){
@@ -525,7 +573,7 @@ async function loadTenants(){
       <div class="row">
         <div class="main-info">
           <div class="t1">${esc(x.name)}</div>
-          <div class="t2">${x.bed ? t("in_bed")+" "+esc(x.bed) : t("tenant_no_bed")}${x.phone ? " · "+esc(x.phone) : ""}</div>
+          <div class="t2">${x.unit ? esc(x.unit) : t("tenant_no_bed")}${x.phone ? " · "+esc(x.phone) : ""}</div>
         </div>
         ${x.phone ? `<a class="chip-btn" href="tel:${esc(x.phone)}">${t("call")}</a>` : ""}
       </div>`).join("");
@@ -542,13 +590,33 @@ async function loadPayments(){
     el.innerHTML = list.map(p=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1">${esc(p.tenant)} — ${esc(p.bed)}</div>
+          <div class="t1">${esc(p.tenant)} — ${esc(p.unit)}</div>
           <div class="t2">${esc(p.receipt_no)} · ${esc(p.month)}</div>
         </div>
         <span class="amount">${fmt(p.amount)} ${t("aed")}</span>
         <a class="chip-btn" target="_blank" href="${API}${esc(p.receipt_url)}">${t("receipt")}</a>
       </div>`).join("");
   }catch(e){ toast(e.message); }
+}
+
+async function downloadAccounts(){
+  const from = document.getElementById("exp-from").value;
+  const to = document.getElementById("exp-to").value;
+  if(!from || !to){ toast(t("required")); return; }
+  const btn = document.getElementById("exp-btn");
+  btn.disabled = true;
+  try{
+    const res = await fetch(`${API}/api/reports/accounts.xlsx?from_month=${from}&to_month=${to}`,
+      {headers:{"Authorization":"Bearer "+token}});
+    if(res.status === 401) logout();
+    if(!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || t("net_err"));
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url; a.download = `sakan-${from}_${to}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 60000);
+  }catch(e){ toast(e.message); }
+  btn.disabled = false;
 }
 
 /* ================= LATE ================= */
@@ -561,7 +629,7 @@ async function loadLate(){
     el.innerHTML = list.map(x=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1">${esc(x.tenant)} — ${esc(x.bed)}${x.ended ? ` (${t("moved_out")})` : ""}</div>
+          <div class="t1">${esc(x.tenant)} — ${esc(x.unit)}${x.ended ? ` (${t("moved_out")})` : ""}</div>
           <div class="t2">${t("remaining")}: ${fmt(x.remaining)} / ${fmt(x.due)} ${t("aed")}</div>
         </div>
         <button class="chip-btn" onclick="openLatePayment(${x.contract_id}, '${esc(m)}')">${t("record_payment")}</button>
@@ -613,6 +681,9 @@ document.getElementById("lang-btn").addEventListener("click", ()=>{
 });
 document.getElementById("pay-month-filter").value = curMonth();
 document.getElementById("late-month").value = curMonth();
+document.getElementById("exp-from").value = curMonth();
+document.getElementById("exp-to").value = curMonth();
+document.getElementById("exp-btn").addEventListener("click", downloadAccounts);
 document.getElementById("pay-month-filter").addEventListener("change", loadPayments);
 document.getElementById("late-month").addEventListener("change", loadLate);
 

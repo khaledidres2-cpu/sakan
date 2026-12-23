@@ -1,22 +1,23 @@
 import calendar
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from typing import Annotated, Literal, Optional
 
 from fastapi import FastAPI, Depends, HTTPException, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
-from pydantic import BaseModel, Field, StringConstraints
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from database import Base, engine, get_db, SessionLocal
+from database import get_db, migrate, SessionLocal
 import models
 
-Base.metadata.create_all(bind=engine)
+migrate()
 
+import reports  # noqa: E402
 import security  # noqa: E402 — يقرأ مفتاح التوقيع من الجداول المُنشأة أعلاه
 
 app = FastAPI(title="ساكن - نظام إدارة شقق السراير")
@@ -124,20 +125,29 @@ def log_action(db: Session, action: str):
 
 # ---------------------- الشقق والسراير ----------------------
 
+def active_contract(owner):
+    """العقد النشط لسرير أو غرفة أو مستأجر."""
+    return next((c for c in owner.contracts if c.status == "active"), None)
+
+
 @app.get("/api/apartments")
 def list_apartments(db: Session = Depends(get_db), _=Depends(require_auth)):
     result = []
-    for apt in db.query(models.Apartment).all():
+    for apt in db.query(models.Apartment).order_by(models.Apartment.id).all():
         beds_total, beds_occupied, expected = 0, 0, 0.0
         rooms_out = []
         for room in apt.rooms:
             beds_out = []
+            whole = active_contract(room)
+            if whole:
+                expected += whole.monthly_rent
             for bed in room.beds:
                 beds_total += 1
-                active = next((c for c in bed.contracts if c.status == "active"), None)
+                active = active_contract(bed)
                 if active:
-                    beds_occupied += 1
                     expected += active.monthly_rent
+                if active or whole:
+                    beds_occupied += 1
                 beds_out.append({
                     "id": bed.id, "code": bed.code, "position": bed.position,
                     "price": bed.default_price, "status": bed.status,
@@ -145,7 +155,11 @@ def list_apartments(db: Session = Depends(get_db), _=Depends(require_auth)):
                     "contract_id": active.id if active else None,
                 })
             rooms_out.append({"id": room.id, "name": room.name,
-                              "type": room.room_type, "beds": beds_out})
+                              "type": room.room_type, "beds": beds_out,
+                              "contract": {
+                                  "id": whole.id, "tenant": whole.tenant.name,
+                                  "monthly_rent": whole.monthly_rent,
+                              } if whole else None})
         result.append({
             "id": apt.id, "name": apt.name, "rooms": rooms_out,
             "beds_total": beds_total, "beds_occupied": beds_occupied,
@@ -166,7 +180,7 @@ def update_bed(bed_id: int, body: BedUpdate,
     bed = db.get(models.Bed, bed_id, with_for_update=True)
     if not bed:
         raise HTTPException(404, "السرير غير موجود")
-    if body.status is not None and any(c.status == "active" for c in bed.contracts):
+    if body.status is not None and (active_contract(bed) or active_contract(bed.room)):
         raise HTTPException(400, f"السرير {bed.code} مشغول بعقد نشط")
     if body.default_price is not None:
         log_action(db, f"تعديل سعر السرير {bed.code} من {bed.default_price} إلى {body.default_price}")
@@ -191,11 +205,11 @@ class TenantBody(BaseModel):
 def list_tenants(db: Session = Depends(get_db), _=Depends(require_auth)):
     out = []
     for t in db.query(models.Tenant).order_by(models.Tenant.name).all():
-        active = next((c for c in t.contracts if c.status == "active"), None)
+        active = active_contract(t)
         out.append({
             "id": t.id, "name": t.name, "phone": t.phone,
             "id_number": t.id_number, "notes": t.notes,
-            "bed": active.bed.code if active else None,
+            "unit": active.unit if active else None,
             "contract_id": active.id if active else None,
         })
     return out
@@ -227,30 +241,46 @@ def update_tenant(tenant_id: int, body: TenantBody,
 
 class ContractBody(BaseModel):
     tenant_id: int
-    bed_id: int
+    bed_id: Optional[int] = None
+    room_id: Optional[int] = None  # الغرفة كاملة بعقد واحد
     start_date: date
     monthly_rent: Money
     deposit: MoneyOrZero = 0
     notes: str = ""
 
+    @model_validator(mode="after")
+    def bed_or_room(self):
+        if (self.bed_id is None) == (self.room_id is None):
+            raise ValueError("اختر سريراً أو غرفة")
+        return self
+
 
 @app.post("/api/contracts")
 def create_contract(body: ContractBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    bed = db.get(models.Bed, body.bed_id, with_for_update=True)
     tenant = db.get(models.Tenant, body.tenant_id, with_for_update=True)
-    if not bed or not tenant:
-        raise HTTPException(404, "السرير أو المستأجر غير موجود")
-    if any(c.status == "active" for c in bed.contracts):
-        raise HTTPException(400, f"السرير {bed.code} مشغول بعقد نشط")
-    if bed.status == "maintenance":
-        raise HTTPException(400, f"السرير {bed.code} تحت الصيانة")
-    current = next((c for c in tenant.contracts if c.status == "active"), None)
+    bed = db.get(models.Bed, body.bed_id) if body.bed_id else None
+    # قفل الغرفة يمنع تأجيرها كاملة وتأجير سرير منها في نفس اللحظة
+    room = db.get(models.Room, bed.room_id if bed else (body.room_id or 0),
+                  with_for_update=True, populate_existing=True)
+    if not tenant or not room:
+        raise HTTPException(404, "السكن أو المستأجر غير موجود")
+    if active_contract(room):
+        raise HTTPException(400, f"{room.name} مؤجرة كاملة بعقد نشط")
+    beds = [bed] if bed else room.beds
+    for b in beds:
+        if active_contract(b):
+            raise HTTPException(400, f"السرير {b.code} مشغول بعقد نشط")
+        if b.status == "maintenance":
+            raise HTTPException(400, f"السرير {b.code} تحت الصيانة")
+    current = active_contract(tenant)
     if current:
-        raise HTTPException(400, f"{tenant.name} ساكن حالياً في السرير {current.bed.code}")
+        raise HTTPException(400, f"{tenant.name} ساكن حالياً في {current.unit}")
     c = models.Contract(**body.model_dump())
-    bed.status = "occupied"
+    for b in beds:
+        b.status = "occupied"
     db.add(c)
-    log_action(db, f"تسكين {tenant.name} في السرير {bed.code} بإيجار {body.monthly_rent} درهم")
+    db.flush()
+    log_action(db, f"تسكين {tenant.name} في {c.unit} بإيجار {body.monthly_rent:g} درهم")
     db.commit()
     db.refresh(c)
     return {"id": c.id}
@@ -275,15 +305,21 @@ def end_contract(contract_id: int, body: EndContractBody,
     c.deposit_returned = body.deposit_returned
     if body.notes:
         c.notes = ((c.notes or "") + "\n" + body.notes).strip()
-    c.bed.status = "vacant"
+    for bed in (c.room.beds if c.room else [c.bed]):
+        bed.status = "vacant"
     dep = "مع إرجاع التأمين" if body.deposit_returned else "بدون إرجاع التأمين"
-    log_action(db, f"إخلاء {c.tenant.name} من السرير {c.bed.code} ({dep})")
+    log_action(db, f"إخلاء {c.tenant.name} من {c.unit} ({dep})")
     db.commit()
     # تصفية شهر الخروج: قد يكون على المستأجر باقٍ أو له مبلغ زائد
     return month_balance(c, body.end_date.strftime("%Y-%m"))
 
 
 # ---------------------- الدفعات ----------------------
+
+def local_time(utc: datetime) -> datetime:
+    """توقيت الإمارات (بلا توقيت صيفي)؛ القاعدة تحفظ الوقت بتوقيت UTC."""
+    return utc.replace(tzinfo=timezone.utc).astimezone(timezone(timedelta(hours=4))).replace(tzinfo=None)
+
 
 def month_due(c: models.Contract, month: str) -> float:
     """المستحق عن الشهر بعدد أيام السكن، شاملاً يومي الدخول والخروج، مقرّباً لأقرب درهم."""
@@ -369,7 +405,7 @@ def list_payments(month: Annotated[Optional[str], Query(pattern=MONTH_PATTERN)] 
         "id": p.id, "receipt_no": p.receipt_no, "month": p.month,
         "amount": p.amount, "method": p.method,
         "paid_at": p.paid_at.isoformat(),
-        "tenant": p.contract.tenant.name, "bed": p.contract.bed.code,
+        "tenant": p.contract.tenant.name, "unit": p.contract.unit,
         "receipt_url": security.receipt_url(p.id),
     } for p in q.all()]
 
@@ -379,13 +415,13 @@ def late_report(month: MonthQuery, db: Session = Depends(get_db), _=Depends(requ
     out = []
     contracts = db.query(models.Contract).options(
         joinedload(models.Contract.tenant), joinedload(models.Contract.bed),
-        selectinload(models.Contract.payments)).all()
+        joinedload(models.Contract.room), selectinload(models.Contract.payments)).all()
     for c in contracts:  # تشمل العقود المنتهية حتى لا تضيع ديون المغادرين
         balance = month_balance(c, month)
         if balance["remaining"] > 0:
             out.append({
                 "contract_id": c.id, "tenant": c.tenant.name,
-                "phone": c.tenant.phone, "bed": c.bed.code,
+                "phone": c.tenant.phone, "unit": c.unit,
                 "monthly_rent": c.monthly_rent, "ended": c.status == "ended",
                 **balance,
             })
@@ -403,6 +439,51 @@ def month_summary(month: MonthQuery, db: Session = Depends(get_db), _=Depends(re
         "payments_count": len(payments),
         "active_contracts": active,
     }
+
+
+# ---------------------- كشف الحسابات ----------------------
+
+METHOD_NAMES = {"cash": "نقدي", "transfer": "تحويل", "other": "أخرى"}
+
+
+def months_between(first: str, last: str) -> list[str]:
+    start, end = (int(m[:4]) * 12 + int(m[5:]) - 1 for m in (first, last))
+    if not 0 <= end - start < 24:
+        raise HTTPException(400, "اختر فترة صحيحة لا تتجاوز 24 شهراً")
+    return [f"{n // 12}-{n % 12 + 1:02d}" for n in range(start, end + 1)]
+
+
+@app.get("/api/reports/accounts.xlsx")
+def accounts_report(from_month: MonthQuery, to_month: MonthQuery,
+                    db: Session = Depends(get_db), _=Depends(require_auth)):
+    months = months_between(from_month, to_month)
+    contracts = db.query(models.Contract).options(
+        joinedload(models.Contract.tenant), joinedload(models.Contract.bed),
+        joinedload(models.Contract.room), selectinload(models.Contract.payments),
+    ).order_by(models.Contract.id).all()
+
+    statement = []
+    for month in months:
+        for c in contracts:
+            balance = month_balance(c, month)
+            if balance["due"] or balance["paid"]:
+                statement.append({
+                    "month": month, "apartment": c.apartment.name, "tenant": c.tenant.name,
+                    "phone": c.tenant.phone, "unit": c.unit,
+                    "status": "نشط" if c.status == "active" else "غادر",
+                    "rent": c.monthly_rent, **balance})
+    payments = [{
+        "receipt_no": p.receipt_no, "paid_at": local_time(p.paid_at), "month": p.month,
+        "tenant": c.tenant.name, "unit": c.unit,
+        "method": METHOD_NAMES.get(p.method, p.method), "amount": p.amount,
+    } for c in contracts for p in c.payments if p.month in months]
+    payments.sort(key=lambda p: p["paid_at"])
+
+    return Response(
+        reports.build_accounts_workbook(statement, payments),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 f'attachment; filename="sakan-{from_month}_{to_month}.xlsx"'})
 
 
 @app.get("/api/activity")
@@ -451,10 +532,10 @@ def receipt_view(payment_id: int, sig: str = "", db: Session = Depends(get_db)):
   <table>
     <tr><td>رقم الإيصال</td><td><b>{p.receipt_no}</b></td></tr>
     <tr><td>المستأجر</td><td>{escape(c.tenant.name)}</td></tr>
-    <tr><td>السرير</td><td>{escape(c.bed.code)}</td></tr>
+    <tr><td>السكن</td><td>{escape(c.unit)}</td></tr>
     <tr><td>عن شهر</td><td>{escape(p.month)}</td></tr>
     <tr><td>طريقة الدفع</td><td>{"نقدي" if p.method=="cash" else ("تحويل" if p.method=="transfer" else escape(p.method))}</td></tr>
-    <tr><td>تاريخ الاستلام</td><td>{p.paid_at.strftime("%Y-%m-%d %H:%M")}</td></tr>
+    <tr><td>تاريخ الاستلام</td><td>{local_time(p.paid_at):%Y-%m-%d %H:%M}</td></tr>
   </table>
   <div class="amount"><span>{amount} درهم</span></div>
   <div class="foot">هذا الإيصال صادر من نظام ساكن لإدارة الشقق</div>

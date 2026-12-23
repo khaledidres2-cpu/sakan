@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Float, Date, DateTime, ForeignKey, Text, Boolean
+    CheckConstraint, Column, Integer, String, Float, Date, DateTime, ForeignKey, Text, Boolean
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -10,7 +10,7 @@ class Apartment(Base):
     __tablename__ = "apartments"
     id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)          # شقة 1 / شقة 2
-    rooms = relationship("Room", back_populates="apartment", cascade="all, delete")
+    rooms = relationship("Room", back_populates="apartment", cascade="all, delete", order_by="Room.id")
 
 
 class Room(Base):
@@ -20,7 +20,8 @@ class Room(Base):
     name = Column(String(100), nullable=False)           # غرفة ماستر / غرفة عادية / الصالة
     room_type = Column(String(20), nullable=False)       # master / regular / hall
     apartment = relationship("Apartment", back_populates="rooms")
-    beds = relationship("Bed", back_populates="room", cascade="all, delete")
+    beds = relationship("Bed", back_populates="room", cascade="all, delete", order_by="Bed.id")
+    contracts = relationship("Contract", back_populates="room")
 
 
 class Bed(Base):
@@ -47,10 +48,15 @@ class Tenant(Base):
 
 
 class Contract(Base):
+    """عقد على سرير واحد (bed_id) أو على غرفة كاملة (room_id)."""
     __tablename__ = "contracts"
+    __table_args__ = (
+        CheckConstraint("(bed_id IS NULL) <> (room_id IS NULL)", name="contracts_bed_or_room"),
+    )
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False)
-    bed_id = Column(Integer, ForeignKey("beds.id"), nullable=False)
+    bed_id = Column(Integer, ForeignKey("beds.id"), nullable=True)
+    room_id = Column(Integer, ForeignKey("rooms.id", name="contracts_room_id_fkey"), nullable=True)
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=True)               # يُملأ عند الخروج
     monthly_rent = Column(Float, nullable=False)         # قد يختلف عن سعر السرير الافتراضي
@@ -60,7 +66,18 @@ class Contract(Base):
     notes = Column(Text, default="")
     tenant = relationship("Tenant", back_populates="contracts")
     bed = relationship("Bed", back_populates="contracts")
+    room = relationship("Room", back_populates="contracts")
     payments = relationship("Payment", back_populates="contract")
+
+    @property
+    def apartment(self):
+        return (self.room or self.bed.room).apartment
+
+    @property
+    def unit(self) -> str:
+        """اسم ما استأجره؛ يشمل الشقة لأن رموز السراير تتكرر بين الشقق."""
+        place = f"{self.room.name} (كاملة)" if self.room else self.bed.code
+        return f"{self.apartment.name} · {place}"
 
 
 class Payment(Base):
