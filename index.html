@@ -183,7 +183,8 @@ nav button.active{color:var(--green)}
 
 <script>
 /* ================= CONFIG ================= */
-const API = "https://web-production-ac813a.up.railway.app";
+// محلياً نستخدم الخادم المحلي حتى لا تصل التجارب إلى البيانات الحقيقية
+const API = ["localhost","127.0.0.1"].includes(location.hostname) ? "" : "https://web-production-ac813a.up.railway.app";
 
 /* ================= I18N ================= */
 const T = {
@@ -206,7 +207,8 @@ const T = {
     no_late:"لا يوجد متأخرين لهذا الشهر 🎉", no_data:"لا توجد بيانات بعد",
     call:"اتصال", receipt:"إيصال", since:"منذ", rent:"الإيجار",
     already_paid:"يوجد دفعة مسجلة لهذا الشهر", required:"أكمل الحقول المطلوبة",
-    tenant_no_bed:"بدون سرير", in_bed:"في السرير"
+    tenant_no_bed:"بدون سرير", in_bed:"في السرير",
+    paid:"مدفوع", remaining:"المتبقي", moved_out:"غادر"
   },
   en: {
     tagline:"Bed-space property management", password:"Password", login:"Sign in", logout:"Sign out",
@@ -227,12 +229,14 @@ const T = {
     no_late:"No overdue tenants this month 🎉", no_data:"No data yet",
     call:"Call", receipt:"Receipt", since:"since", rent:"Rent",
     already_paid:"A payment already exists for this month", required:"Please fill the required fields",
-    tenant_no_bed:"No bed", in_bed:"in bed"
+    tenant_no_bed:"No bed", in_bed:"in bed",
+    paid:"Paid", remaining:"Remaining", moved_out:"Moved out"
   }
 };
 let lang = "ar";
 try { lang = localStorage.getItem("sakin_lang") || "ar"; } catch(e){}
 const t = k => (T[lang][k] || k);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 
 function applyLang(){
   document.documentElement.lang = lang;
@@ -244,7 +248,7 @@ function applyLang(){
 /* ================= STATE ================= */
 let token = "";
 try { token = localStorage.getItem("sakin_token") || ""; } catch(e){}
-let apartmentsData = [], tenantsData = [];
+let apartmentsData = [], tenantsData = [], lateData = [];
 const curMonth = () => new Date().toISOString().slice(0,7);
 const today = () => new Date().toISOString().slice(0,10);
 
@@ -255,6 +259,7 @@ async function api(path, method="GET", body=null){
     headers: {"Content-Type":"application/json","Authorization":"Bearer "+token},
     body: body ? JSON.stringify(body) : null
   });
+  if(res.status === 401) logout();
   if(!res.ok){
     const err = await res.json().catch(()=>({detail:t("net_err")}));
     throw new Error(err.detail || t("net_err"));
@@ -277,8 +282,8 @@ async function doLogin(){
   btn.disabled = true;
   try{
     const r = await fetch(API+"/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
-    if(!r.ok) throw new Error(t("wrong_pw"));
-    const data = await r.json();
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(r.status===401 ? t("wrong_pw") : (data.detail || t("net_err")));
     token = data.token;
     try{ localStorage.setItem("sakin_token", token); }catch(e){}
     showApp();
@@ -307,10 +312,7 @@ async function loadDash(){
     apartmentsData = apts;
     renderStats(apts, summary);
     renderApartments(apts);
-  }catch(e){
-    if(String(e.message).includes("مصرح") || String(e.message).toLowerCase().includes("unauthor")) logout();
-    else toast(e.message);
-  }
+  }catch(e){ toast(e.message); }
 }
 
 function renderStats(apts, summary){
@@ -328,18 +330,18 @@ function renderApartments(apts){
   document.getElementById("apartments").innerHTML = apts.map(apt => `
     <div class="card">
       <div class="apt-head">
-        <span class="name">${apt.name}</span>
+        <span class="name">${esc(apt.name)}</span>
         <span class="occ-pill">${fmt(apt.beds_occupied)}/${fmt(apt.beds_total)} · ${fmt(apt.occupancy_pct)}%</span>
       </div>
       ${apt.rooms.map(room => `
         <div class="room">
-          <div class="room-name">${room.name}</div>
+          <div class="room-name">${esc(room.name)}</div>
           <div class="beds">
             ${room.beds.map(b => `
               <button class="bed ${b.status==="maintenance" ? "maintenance" : (b.tenant ? "occupied" : "vacant")}"
                       onclick="openBed(${b.id})">
-                <span class="code">${b.code}</span>
-                <span class="who">${b.tenant ? b.tenant : fmt(b.price)+" "+t("aed")}</span>
+                <span class="code">${esc(b.code)}</span>
+                <span class="who">${b.tenant ? esc(b.tenant) : fmt(b.price)+" "+t("aed")}</span>
               </button>`).join("")}
           </div>
         </div>`).join("")}
@@ -361,20 +363,48 @@ function openModal(html){
 function closeModal(){ document.getElementById("modal-bg").classList.remove("open"); }
 document.getElementById("modal-bg").addEventListener("click", e => { if(e.target.id==="modal-bg") closeModal(); });
 
+/* ================= PAYMENT FORM ================= */
+function paymentForm(contractId, month){
+  return `
+      <div class="field"><label>${t("record_payment")} — ${t("month")}</label><input type="month" id="m-pay-month" value="${esc(month)}" onchange="fillRemaining(${contractId})"></div>
+      <div class="field"><label>${t("amount")} (${t("aed")})</label><input type="number" id="m-pay-amount" inputmode="decimal" min="0" step="any"></div>
+      <div class="sub" id="m-pay-balance"></div>
+      <div class="field"><label>${t("method")}</label>
+        <select id="m-pay-method"><option value="cash">${t("cash")}</option><option value="transfer">${t("transfer")}</option></select>
+      </div>
+      <button class="btn" id="m-pay-btn" onclick="submitPayment(${contractId})">${t("record_payment")}</button>
+      <div id="receipt-slot"></div>`;
+}
+
+async function fillRemaining(contractId){
+  const monthEl = document.getElementById("m-pay-month");
+  const month = monthEl.value;
+  if(!month) return;
+  try{
+    const b = await api(`/api/contracts/${contractId}/balance?month=${month}`);
+    // النافذة أُغلقت أو تغيّر الشهر أثناء الانتظار
+    if(document.getElementById("m-pay-month") !== monthEl || monthEl.value !== month) return;
+    document.getElementById("m-pay-amount").value = b.remaining || "";
+    document.getElementById("m-pay-balance").textContent =
+      `${t("paid")}: ${fmt(b.paid)} · ${t("remaining")}: ${fmt(b.remaining)} ${t("aed")}`;
+  }catch(e){ toast(e.message); }
+}
+
+function openLatePayment(contractId, month){
+  const x = lateData.find(l => l.contract_id === contractId);
+  openModal(`<h3>${esc(x.tenant)} — ${esc(x.bed)}</h3>${paymentForm(contractId, month)}`);
+  fillRemaining(contractId);
+}
+
+/* ================= BED DETAILS ================= */
 async function openBed(id){
   const b = findBed(id);
   if(!b) return;
   if(b.tenant){
     openModal(`
-      <h3>${t("bed")} ${b.code} — ${b.apt}</h3>
-      <span class="tag o">${t("occupied")} · ${b.tenant}</span>
-      <div class="field"><label>${t("record_payment")} — ${t("month")}</label><input type="month" id="m-pay-month" value="${curMonth()}"></div>
-      <div class="field"><label>${t("amount")} (${t("aed")})</label><input type="number" id="m-pay-amount" inputmode="decimal"></div>
-      <div class="field"><label>${t("method")}</label>
-        <select id="m-pay-method"><option value="cash">${t("cash")}</option><option value="transfer">${t("transfer")}</option></select>
-      </div>
-      <button class="btn" onclick="submitPayment(${b.contract_id}, ${b.id})">${t("record_payment")}</button>
-      <div id="receipt-slot"></div>
+      <h3>${t("bed")} ${esc(b.code)} — ${esc(b.apt)}</h3>
+      <span class="tag o">${t("occupied")} · ${esc(b.tenant)}</span>
+      ${paymentForm(b.contract_id, curMonth())}
       <hr style="border:none;border-top:1px solid var(--line);margin:18px 0">
       <div class="field"><label>${t("end_date")}</label><input type="date" id="m-end-date" value="${today()}"></div>
       <div class="field"><label>${t("deposit_returned")}</label>
@@ -382,16 +412,10 @@ async function openBed(id){
       </div>
       <button class="btn secondary" onclick="endContract(${b.contract_id})">${t("confirm_end")}</button>
     `);
-    // prefill rent
-    try{
-      const tn = tenantsData.length ? tenantsData : await api("/api/tenants");
-      tenantsData = tn;
-    }catch(e){}
-    const contract = b; // monthly rent unknown here; leave for user, prefill with bed price
-    document.getElementById("m-pay-amount").value = b.price;
+    fillRemaining(b.contract_id);
   } else if(b.status === "maintenance"){
     openModal(`
-      <h3>${t("bed")} ${b.code} — ${b.apt}</h3>
+      <h3>${t("bed")} ${esc(b.code)} — ${esc(b.apt)}</h3>
       <span class="tag v">${t("maintenance")}</span>
       <button class="btn" onclick="setBedStatus(${b.id}, 'vacant')">${t("set_vacant")}</button>
     `);
@@ -399,12 +423,12 @@ async function openBed(id){
     try{ tenantsData = await api("/api/tenants"); }catch(e){ toast(e.message); return; }
     const freeTenants = tenantsData.filter(x => !x.bed);
     openModal(`
-      <h3>${t("assign")} — ${b.code} (${b.apt})</h3>
+      <h3>${t("assign")} — ${esc(b.code)} (${esc(b.apt)})</h3>
       <span class="tag v">${t("vacant")} · ${fmt(b.price)} ${t("aed")}</span>
       <div class="field"><label>${t("tenant")}</label>
         <select id="m-tenant">
           <option value="new">${t("new_tenant")}</option>
-          ${freeTenants.map(x=>`<option value="${x.id}">${x.name}</option>`).join("")}
+          ${freeTenants.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}
         </select>
       </div>
       <div id="new-tenant-fields">
@@ -447,18 +471,24 @@ async function assignTenant(bedId){
   }catch(e){ toast(e.message); }
 }
 
-async function submitPayment(contractId, bedId){
+async function submitPayment(contractId){
   const month = document.getElementById("m-pay-month").value;
   const amount = parseFloat(document.getElementById("m-pay-amount").value);
   const method = document.getElementById("m-pay-method").value;
   if(!month || !amount){ toast(t("required")); return; }
+  const btn = document.getElementById("m-pay-btn");
+  const slot = document.getElementById("receipt-slot");
+  btn.disabled = true;  // ضغطتان متتاليتان لا تسجلان الدفعة مرتين
   try{
     const r = await api("/api/payments","POST",{contract_id:contractId, month, amount, method});
     toast(t("pay_saved"));
-    document.getElementById("receipt-slot").innerHTML =
-      `<a class="receipt-link" target="_blank" href="${API}/receipt/${r.id}">${t("open_receipt")} — ${r.receipt_no}</a>`;
-    loadDash();
+    slot.innerHTML =
+      `<a class="receipt-link" target="_blank" href="${API}${esc(r.receipt_url)}">${t("open_receipt")} — ${esc(r.receipt_no)}</a>`;
+    if(slot.isConnected) await fillRemaining(contractId);
+    if(document.getElementById("view-late").classList.contains("active")) loadLate();
+    else loadDash();
   }catch(e){ toast(e.message); }
+  btn.disabled = false;
 }
 
 async function endContract(contractId){
@@ -486,10 +516,10 @@ async function loadTenants(){
     el.innerHTML = tenantsData.map(x=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1">${x.name}</div>
-          <div class="t2">${x.bed ? t("in_bed")+" "+x.bed : t("tenant_no_bed")}${x.phone ? " · "+x.phone : ""}</div>
+          <div class="t1">${esc(x.name)}</div>
+          <div class="t2">${x.bed ? t("in_bed")+" "+esc(x.bed) : t("tenant_no_bed")}${x.phone ? " · "+esc(x.phone) : ""}</div>
         </div>
-        ${x.phone ? `<a class="chip-btn" href="tel:${x.phone}">${t("call")}</a>` : ""}
+        ${x.phone ? `<a class="chip-btn" href="tel:${esc(x.phone)}">${t("call")}</a>` : ""}
       </div>`).join("");
   }catch(e){ toast(e.message); }
 }
@@ -504,11 +534,11 @@ async function loadPayments(){
     el.innerHTML = list.map(p=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1">${p.tenant} — ${p.bed}</div>
-          <div class="t2">${p.receipt_no} · ${p.month}</div>
+          <div class="t1">${esc(p.tenant)} — ${esc(p.bed)}</div>
+          <div class="t2">${esc(p.receipt_no)} · ${esc(p.month)}</div>
         </div>
         <span class="amount">${fmt(p.amount)} ${t("aed")}</span>
-        <a class="chip-btn" target="_blank" href="${API}/receipt/${p.id}">${t("receipt")}</a>
+        <a class="chip-btn" target="_blank" href="${API}${esc(p.receipt_url)}">${t("receipt")}</a>
       </div>`).join("");
   }catch(e){ toast(e.message); }
 }
@@ -517,16 +547,17 @@ async function loadPayments(){
 async function loadLate(){
   const m = document.getElementById("late-month").value || curMonth();
   try{
-    const list = await api("/api/late?month="+m);
+    const list = lateData = await api("/api/late?month="+m);
     const el = document.getElementById("late-list");
     if(!list.length){ el.innerHTML = `<div class="empty">${t("no_late")}</div>`; return; }
     el.innerHTML = list.map(x=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1">${x.tenant} — ${x.bed}</div>
-          <div class="t2">${t("rent")}: ${fmt(x.monthly_rent)} ${t("aed")}</div>
+          <div class="t1">${esc(x.tenant)} — ${esc(x.bed)}${x.ended ? ` (${t("moved_out")})` : ""}</div>
+          <div class="t2">${t("remaining")}: ${fmt(x.remaining)} / ${fmt(x.monthly_rent)} ${t("aed")}</div>
         </div>
-        ${x.phone ? `<a class="chip-btn warn" href="tel:${x.phone}">${t("call")}</a>` : ""}
+        <button class="chip-btn" onclick="openLatePayment(${x.contract_id}, '${esc(m)}')">${t("record_payment")}</button>
+        ${x.phone ? `<a class="chip-btn warn" href="tel:${esc(x.phone)}">${t("call")}</a>` : ""}
       </div>`).join("");
   }catch(e){ toast(e.message); }
 }
@@ -540,7 +571,7 @@ async function loadActivity(){
     el.innerHTML = list.map(a=>`
       <div class="row">
         <div class="main-info">
-          <div class="t1" style="font-size:14px;font-weight:500">${a.action}</div>
+          <div class="t1" style="font-size:14px;font-weight:500">${esc(a.action)}</div>
           <div class="t2">${new Date(a.at+"Z").toLocaleString(lang==="ar"?"ar-EG":"en-GB")}</div>
         </div>
       </div>`).join("");
