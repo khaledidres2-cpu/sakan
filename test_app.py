@@ -270,6 +270,71 @@ def test_accounts_file_bad_range(api, first, last):
     assert api.get(f"/api/reports/accounts.xlsx?from_month={first}&to_month={last}").status_code == 400
 
 
+# ---------- إدارة الشقق ----------
+
+def codes(api, apartment=0, room=0):
+    return [b["code"] for b in api.get("/api/apartments").json()[apartment]["rooms"][room]["beds"]]
+
+
+def test_build_apartment(api):
+    apt = api.post("/api/apartments", json={"name": " شقة 3 "}).json()["id"]
+    assert api.post("/api/apartments", json={"name": "شقة 3"}).status_code == 400
+    url = f"/api/apartments/{apt}/rooms"
+    room = {"name": "غرفة عادية", "room_type": "regular", "count": 3, "bunk": True, "price": 450}
+    rid = api.post(url, json=room).json()["id"]
+    assert api.post(url, json=room).status_code == 400
+    assert api.post(url, json={**room, "name": "غرفة 2", "bunk": False, "count": 2}).status_code == 200
+    assert codes(api, 2, 0) == ["R1-سفلي", "R1-علوي", "R2-سفلي"]
+    assert codes(api, 2, 1) == ["R3", "R4"]  # الترقيم يكمل داخل الشقة فلا يتكرر رمز
+    assert api.post(f"/api/rooms/{rid}/beds", json={"count": 1, "price": 450}).status_code == 200
+    assert codes(api, 2, 0)[-1] == "R5"
+    assert api.post(url, json={**room, "name": "س", "count": 51}).status_code == 422
+
+
+def test_edit_places(api):
+    cid = contract(api, tenant(api), rent=700).json()["id"]
+    assert api.patch("/api/apartments/1", json={"name": "شقة 2"}).status_code == 400
+    assert api.patch("/api/apartments/1", json={"name": "برج النور"}).status_code == 200
+    assert api.patch("/api/rooms/1", json={"name": "الصالة"}).status_code == 400
+    assert api.patch("/api/rooms/1", json={"name": "ماستر", "bed_price": 900}).status_code == 200
+    assert api.patch("/api/beds/1", json={"code": "M2"}).status_code == 400
+    assert api.patch("/api/beds/1", json={"code": "A1", "default_price": 950}).status_code == 200
+    room = first_room(api)["rooms"][0]
+    assert room["name"] == "ماستر"
+    assert [b["price"] for b in room["beds"]] == [950, 900, 900, 900]
+    assert late(api, "2026-03") == {cid: 700}  # العقد الحالي لا يتغير سعره
+
+
+def test_delete_keeps_history(api):
+    first = tenant(api)
+    cid = contract(api, first).json()["id"]
+    pay(api, cid, 700)
+    for url in ("/api/beds/1", "/api/rooms/1", "/api/apartments/1"):
+        assert api.delete(url).status_code == 400  # فيها مستأجر
+    api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-03-31"})
+
+    assert api.delete("/api/beds/1").status_code == 200
+    assert codes(api) == ["M2", "M3", "M4"]
+    assert contract(api, first, bed=1).status_code == 404
+    api.post("/api/rooms/1/beds", json={"count": 1, "price": 1})
+    assert codes(api)[-1] == "M5"
+    whole = rent_room(api, first).json()["id"]
+    assert api.delete("/api/beds/2").status_code == 400
+    api.post(f"/api/contracts/{whole}/end", json={"end_date": "2026-03-31"})
+
+    assert api.delete("/api/apartments/1").status_code == 200
+    assert [a["name"] for a in api.get("/api/apartments").json()] == ["شقة 2"]
+    assert contract(api, first, bed=5).status_code == 404
+    assert rent_room(api, first, room=1).status_code == 404
+    assert api.get("/api/payments").json()[0]["unit"] == "شقة 1 · M1"
+
+
+def test_room_without_beds_cannot_be_rented(api):
+    for bed in range(1, 5):
+        assert api.delete(f"/api/beds/{bed}").status_code == 200
+    assert rent_room(api, tenant(api)).status_code == 400
+
+
 # ---------- ترقية القاعدة ----------
 
 def test_migrations_match_models(anon):

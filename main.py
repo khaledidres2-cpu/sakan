@@ -1,5 +1,6 @@
 import calendar
 import os
+import re
 from datetime import date, datetime, timedelta, timezone
 from html import escape
 from typing import Annotated, Literal, Optional
@@ -41,7 +42,8 @@ FIELD_NAMES = {
     "name": "الاسم", "phone": "الهاتف", "id_number": "رقم الهوية", "month": "الشهر",
     "amount": "المبلغ", "method": "طريقة الدفع", "monthly_rent": "الإيجار الشهري",
     "deposit": "التأمين", "start_date": "تاريخ الدخول", "end_date": "تاريخ الخروج",
-    "default_price": "سعر السرير", "status": "الحالة",
+    "default_price": "سعر السرير", "status": "الحالة", "price": "سعر السرير",
+    "bed_price": "سعر السرير", "count": "عدد السراير", "code": "رمز السرير", "room_type": "نوع الغرفة",
 }
 
 
@@ -130,18 +132,28 @@ def active_contract(owner):
     return next((c for c in owner.contracts if c.status == "active"), None)
 
 
+def visible(items):
+    return [item for item in items if not item.archived]
+
+
 @app.get("/api/apartments")
 def list_apartments(db: Session = Depends(get_db), _=Depends(require_auth)):
     result = []
-    for apt in db.query(models.Apartment).order_by(models.Apartment.id).all():
+    rooms = selectinload(models.Apartment.rooms)
+    beds = rooms.selectinload(models.Room.beds)
+    apartments = db.query(models.Apartment).filter_by(archived=False).options(
+        rooms.selectinload(models.Room.contracts).joinedload(models.Contract.tenant),
+        beds.selectinload(models.Bed.contracts).joinedload(models.Contract.tenant),
+    ).order_by(models.Apartment.id).all()
+    for apt in apartments:
         beds_total, beds_occupied, expected = 0, 0, 0.0
         rooms_out = []
-        for room in apt.rooms:
+        for room in visible(apt.rooms):
             beds_out = []
             whole = active_contract(room)
             if whole:
                 expected += whole.monthly_rent
-            for bed in room.beds:
+            for bed in visible(room.beds):
                 beds_total += 1
                 active = active_contract(bed)
                 if active:
@@ -169,7 +181,173 @@ def list_apartments(db: Session = Depends(get_db), _=Depends(require_auth)):
     return result
 
 
+# ---------------------- إدارة الشقق والغرف والسراير ----------------------
+
+PlaceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+BedCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+BED_PREFIX = {"master": "M", "regular": "R", "hall": "S"}
+
+
+def get_apartment(db: Session, apartment_id: int) -> models.Apartment:
+    """يقفل الشقة حتى لا يتكرر اسم أو رمز بسبب طلبين متزامنين."""
+    apt = db.get(models.Apartment, apartment_id, with_for_update=True, populate_existing=True)
+    if not apt or apt.archived:
+        raise HTTPException(404, "الشقة غير موجودة")
+    return apt
+
+
+def get_room(db: Session, room_id: int) -> models.Room:
+    """يقفل الغرفة: التسكين والتعديل والحذف فيها لا تتداخل."""
+    room = db.get(models.Room, room_id, with_for_update=True, populate_existing=True)
+    if not room or room.archived:
+        raise HTTPException(404, "الغرفة غير موجودة")
+    return room
+
+
+def get_bed(db: Session, bed_id: int) -> models.Bed:
+    bed = db.get(models.Bed, bed_id)
+    if not bed:
+        raise HTTPException(404, "السرير غير موجود")
+    get_room(db, bed.room_id)
+    db.refresh(bed)  # قد يكون تغيّر أثناء انتظار القفل
+    if bed.archived:
+        raise HTTPException(404, "السرير غير موجود")
+    return bed
+
+
+def require_unique(items, field: str, value: str, current=None):
+    if any(getattr(i, field) == value for i in visible(items) if i is not current):
+        raise HTTPException(400, f"الاسم «{value}» مستخدم من قبل")
+
+
+def require_empty(room: models.Room):
+    if active_contract(room):
+        raise HTTPException(400, f"{room.name} مؤجرة، أخلِها أولاً")
+    for bed in visible(room.beds):
+        if active_contract(bed):
+            raise HTTPException(400, f"السرير {bed.code} في {room.name} مؤجّر، أخلِه أولاً")
+
+
+def add_beds(db: Session, room: models.Room, count: int, bunk: bool, price: float):
+    """يكمل ترقيم الشقة (R5 بعد R4) ويشمل المحذوف حتى لا يتكرر رمز في الكشوف القديمة."""
+    prefix = BED_PREFIX.get(room.room_type, "B")
+    used = [int(m[1]) for r in room.apartment.rooms for b in r.beds
+            if (m := re.match(rf"{prefix}(\d+)", b.code))]
+    number = max(used, default=0) + 1
+    for i in range(count):
+        if bunk:
+            position, name = ("lower", "سفلي") if i % 2 == 0 else ("upper", "علوي")
+            code = f"{prefix}{number + i // 2}-{name}"
+        else:
+            position, code = "single", f"{prefix}{number + i}"
+        db.add(models.Bed(room_id=room.id, code=code, position=position, default_price=price))
+
+
+class ApartmentBody(BaseModel):
+    name: PlaceName
+
+
+@app.post("/api/apartments")
+def create_apartment(body: ApartmentBody, db: Session = Depends(get_db), _=Depends(require_auth)):
+    require_unique(db.query(models.Apartment).all(), "name", body.name)
+    apt = models.Apartment(name=body.name)
+    db.add(apt)
+    log_action(db, f"إضافة {body.name}")
+    db.commit()
+    return {"id": apt.id}
+
+
+@app.patch("/api/apartments/{apartment_id}")
+def rename_apartment(apartment_id: int, body: ApartmentBody,
+                     db: Session = Depends(get_db), _=Depends(require_auth)):
+    apt = get_apartment(db, apartment_id)
+    require_unique(db.query(models.Apartment).all(), "name", body.name, apt)
+    log_action(db, f"تغيير اسم {apt.name} إلى {body.name}")
+    apt.name = body.name
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/apartments/{apartment_id}")
+def delete_apartment(apartment_id: int, db: Session = Depends(get_db), _=Depends(require_auth)):
+    apt = get_apartment(db, apartment_id)
+    for room in visible(apt.rooms):
+        require_empty(get_room(db, room.id))
+    apt.archived = True
+    log_action(db, f"حذف {apt.name}")
+    db.commit()
+    return {"ok": True}
+
+
+class BedsBody(BaseModel):
+    count: Annotated[int, Field(ge=1, le=50)]
+    bunk: bool = False  # طابقين: كل رقم له سفلي وعلوي
+    price: Money
+
+
+class RoomBody(BedsBody):
+    name: PlaceName
+    room_type: Literal["master", "regular", "hall"] = "regular"
+
+
+@app.post("/api/apartments/{apartment_id}/rooms")
+def create_room(apartment_id: int, body: RoomBody,
+                db: Session = Depends(get_db), _=Depends(require_auth)):
+    apt = get_apartment(db, apartment_id)
+    require_unique(apt.rooms, "name", body.name)
+    room = models.Room(apartment=apt, name=body.name, room_type=body.room_type)
+    db.add(room)
+    db.flush()
+    add_beds(db, room, body.count, body.bunk, body.price)
+    log_action(db, f"إضافة {body.name} في {apt.name} وفيها {body.count} سرير")
+    db.commit()
+    return {"id": room.id}
+
+
+class RoomUpdate(BaseModel):
+    name: Optional[PlaceName] = None
+    bed_price: Optional[Money] = None  # يُطبّق على كل سراير الغرفة
+
+
+@app.patch("/api/rooms/{room_id}")
+def update_room(room_id: int, body: RoomUpdate,
+                db: Session = Depends(get_db), _=Depends(require_auth)):
+    room = get_room(db, room_id)
+    if body.name is not None and body.name != room.name:
+        require_unique(get_apartment(db, room.apartment_id).rooms, "name", body.name, room)
+        log_action(db, f"تغيير اسم {room.name} في {room.apartment.name} إلى {body.name}")
+        room.name = body.name
+    if body.bed_price is not None:
+        for bed in visible(room.beds):
+            bed.default_price = body.bed_price
+        log_action(db, f"تعديل سعر سراير {room.name} في {room.apartment.name} إلى {body.bed_price:g}")
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/rooms/{room_id}")
+def delete_room(room_id: int, db: Session = Depends(get_db), _=Depends(require_auth)):
+    room = get_room(db, room_id)
+    require_empty(room)
+    room.archived = True
+    log_action(db, f"حذف {room.name} من {room.apartment.name}")
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/rooms/{room_id}/beds")
+def create_beds(room_id: int, body: BedsBody,
+                db: Session = Depends(get_db), _=Depends(require_auth)):
+    room = get_room(db, room_id)
+    get_apartment(db, room.apartment_id)
+    add_beds(db, room, body.count, body.bunk, body.price)
+    log_action(db, f"إضافة {body.count} سرير إلى {room.name} في {room.apartment.name}")
+    db.commit()
+    return {"ok": True}
+
+
 class BedUpdate(BaseModel):
+    code: Optional[BedCode] = None
     default_price: Optional[Money] = None
     status: Optional[Literal["vacant", "maintenance"]] = None  # "occupied" يضبطها العقد فقط
 
@@ -177,17 +355,31 @@ class BedUpdate(BaseModel):
 @app.patch("/api/beds/{bed_id}")
 def update_bed(bed_id: int, body: BedUpdate,
                db: Session = Depends(get_db), _=Depends(require_auth)):
-    bed = db.get(models.Bed, bed_id, with_for_update=True)
-    if not bed:
-        raise HTTPException(404, "السرير غير موجود")
+    bed = get_bed(db, bed_id)
     if body.status is not None and (active_contract(bed) or active_contract(bed.room)):
         raise HTTPException(400, f"السرير {bed.code} مشغول بعقد نشط")
-    if body.default_price is not None:
-        log_action(db, f"تعديل سعر السرير {bed.code} من {bed.default_price} إلى {body.default_price}")
+    if body.code is not None and body.code != bed.code:
+        apt = get_apartment(db, bed.room.apartment_id)
+        require_unique([b for r in visible(apt.rooms) for b in r.beds], "code", body.code, bed)
+        log_action(db, f"تغيير رمز السرير {bed.code} في {apt.name} إلى {body.code}")
+        bed.code = body.code
+    if body.default_price is not None and body.default_price != bed.default_price:
+        log_action(db, f"تعديل سعر السرير {bed.code} من {bed.default_price:g} إلى {body.default_price:g}")
         bed.default_price = body.default_price
     if body.status is not None:
         log_action(db, f"تغيير حالة السرير {bed.code} إلى {body.status}")
         bed.status = body.status
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/beds/{bed_id}")
+def delete_bed(bed_id: int, db: Session = Depends(get_db), _=Depends(require_auth)):
+    bed = get_bed(db, bed_id)
+    if active_contract(bed) or active_contract(bed.room):
+        raise HTTPException(400, f"السرير {bed.code} مؤجّر، أخلِه أولاً")
+    bed.archived = True
+    log_action(db, f"حذف السرير {bed.code} من {bed.room.apartment.name}")
     db.commit()
     return {"ok": True}
 
@@ -258,15 +450,17 @@ class ContractBody(BaseModel):
 @app.post("/api/contracts")
 def create_contract(body: ContractBody, db: Session = Depends(get_db), _=Depends(require_auth)):
     tenant = db.get(models.Tenant, body.tenant_id, with_for_update=True)
-    bed = db.get(models.Bed, body.bed_id) if body.bed_id else None
-    # قفل الغرفة يمنع تأجيرها كاملة وتأجير سرير منها في نفس اللحظة
-    room = db.get(models.Room, bed.room_id if bed else (body.room_id or 0),
-                  with_for_update=True, populate_existing=True)
-    if not tenant or not room:
-        raise HTTPException(404, "السكن أو المستأجر غير موجود")
+    if not tenant:
+        raise HTTPException(404, "المستأجر غير موجود")
+    bed = get_bed(db, body.bed_id) if body.bed_id is not None else None
+    room = bed.room if bed else get_room(db, body.room_id)
+    if room.apartment.archived:
+        raise HTTPException(404, "الشقة غير موجودة")
     if active_contract(room):
         raise HTTPException(400, f"{room.name} مؤجرة كاملة بعقد نشط")
-    beds = [bed] if bed else room.beds
+    beds = [bed] if bed else visible(room.beds)
+    if not beds:
+        raise HTTPException(400, f"أضف سريراً إلى {room.name} أولاً")
     for b in beds:
         if active_contract(b):
             raise HTTPException(400, f"السرير {b.code} مشغول بعقد نشط")

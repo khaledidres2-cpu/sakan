@@ -85,7 +85,11 @@ nav button.active{color:var(--green)}
 .field input,.field select{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fff}
 .btn{width:100%;background:var(--green);color:#fff;border:none;border-radius:10px;padding:13px;font-size:16px;font-weight:800}
 .btn.secondary{background:#fff;color:var(--red);border:1px solid var(--red)}
+.btn.outline{background:#fff;color:var(--green-dark);border:1px solid var(--line)}
 .btn:disabled{opacity:.6}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.bed-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.m-room{border-top:1px solid var(--line);padding:12px 0}
 .modal-bg{position:fixed;inset:0;background:rgba(20,30,26,.5);display:none;align-items:flex-end;justify-content:center;z-index:50}
 .modal-bg.open{display:flex}
 .modal{background:#fff;border-radius:18px 18px 0 0;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;padding:20px 18px 26px}
@@ -143,6 +147,17 @@ nav button.active{color:var(--green)}
       <span class="l-m" data-i18n="maintenance">صيانة</span>
     </div>
     <div id="apartments"></div>
+    <button class="btn outline" id="manage-btn" data-i18n="manage">⚙️ إدارة الشقق والغرف</button>
+  </section>
+
+  <!-- Manage -->
+  <section class="view" id="view-manage">
+    <div class="room-head">
+      <h2 data-i18n="manage">⚙️ إدارة الشقق والغرف</h2>
+      <button class="chip-btn" id="manage-back" data-i18n="back">رجوع</button>
+    </div>
+    <div id="manage-list"></div>
+    <button class="btn" id="add-apt-btn" data-i18n="add_apt">➕ إضافة شقة</button>
   </section>
 
   <!-- Tenants -->
@@ -222,6 +237,12 @@ const T = {
     tenant_no_bed:"بدون سكن",
     rent_room:"تأجير الغرفة كاملة", whole_room:"الغرفة كاملة", beds_word:"سراير",
     export_title:"كشف الحسابات (Excel)", from:"من شهر", to:"إلى شهر", download:"⬇️ تحميل الملف",
+    manage:"⚙️ إدارة الشقق والغرف", back:"رجوع", add_apt:"➕ إضافة شقة", add_room:"➕ إضافة غرفة", add_beds:"➕ سراير",
+    edit:"تعديل", del:"حذف", apt_name:"اسم الشقة", room_name:"اسم الغرفة", room_type:"نوع الغرفة",
+    master:"غرفة ماستر", regular:"غرفة عادية", hall:"الصالة", beds_count:"عدد السراير", bed_kind:"نوع السراير",
+    single:"مفرد", bunk:"طابقين (سفلي وعلوي)", bed_price:"سعر السرير", bed_code:"رمز السرير",
+    price_all:"سعر كل سراير الغرفة", price_hint:"السعر الجديد للعقود القادمة فقط، ولا يغيّر العقود الحالية.",
+    confirm_del:"تأكيد الحذف؟ ستبقى العقود والدفعات القديمة في الكشوف.", deleted:"تم الحذف ✓", no_rooms:"لا توجد غرف بعد",
     paid:"مدفوع", remaining:"المتبقي", moved_out:"غادر", due:"المستحق", refund:"زائد يُرد للمستأجر", settlement:"تصفية شهر الخروج"
   },
   en: {
@@ -246,6 +267,12 @@ const T = {
     tenant_no_bed:"Not housed",
     rent_room:"Rent whole room", whole_room:"Whole room", beds_word:"beds",
     export_title:"Accounts statement (Excel)", from:"From month", to:"To month", download:"⬇️ Download file",
+    manage:"⚙️ Manage apartments & rooms", back:"Back", add_apt:"➕ Add apartment", add_room:"➕ Add room", add_beds:"➕ Beds",
+    edit:"Edit", del:"Delete", apt_name:"Apartment name", room_name:"Room name", room_type:"Room type",
+    master:"Master room", regular:"Regular room", hall:"Hall", beds_count:"Number of beds", bed_kind:"Bed type",
+    single:"Single", bunk:"Bunk (lower & upper)", bed_price:"Bed price", bed_code:"Bed code",
+    price_all:"Price for all beds in the room", price_hint:"The new price applies to future contracts only.",
+    confirm_del:"Delete? Past contracts and payments stay in the statements.", deleted:"Deleted ✓", no_rooms:"No rooms yet",
     paid:"Paid", remaining:"Remaining", moved_out:"Moved out", due:"Due", refund:"Overpaid, refund to tenant", settlement:"Move-out month settlement"
   }
 };
@@ -563,6 +590,133 @@ async function setBedStatus(bedId, status){
   }catch(e){ toast(e.message); }
 }
 
+/* ================= MANAGE ================= */
+function findRoom(id){
+  for(const apt of apartmentsData) for(const room of apt.rooms) if(room.id === id) return {apt, room};
+}
+
+async function loadManage(){
+  try{
+    apartmentsData = await api("/api/apartments");
+    document.getElementById("manage-list").innerHTML = apartmentsData.map(apt => `
+      <div class="card">
+        <div class="apt-head">
+          <span class="name">${esc(apt.name)}</span>
+          <span class="actions">
+            <button class="chip-btn" onclick="editApartment(${apt.id})">${t("edit")}</button>
+            <button class="chip-btn warn" onclick="removeItem('apartments', ${apt.id})">${t("del")}</button>
+          </span>
+        </div>
+        ${apt.rooms.map(room => `
+          <div class="m-room">
+            <div class="room-name">${esc(room.name)}</div>
+            <div class="bed-chips">${room.beds.map(b =>
+              `<button class="chip-btn" onclick="editBed(${b.id})">${esc(b.code)} · ${fmt(b.price)}</button>`).join("")}</div>
+            <div class="actions">
+              <button class="chip-btn" onclick="addBeds(${room.id})">${t("add_beds")}</button>
+              <button class="chip-btn" onclick="editRoom(${room.id})">${t("edit")}</button>
+              <button class="chip-btn warn" onclick="removeItem('rooms', ${room.id})">${t("del")}</button>
+            </div>
+          </div>`).join("") || `<div class="empty">${t("no_rooms")}</div>`}
+        <button class="btn outline" onclick="addRoom(${apt.id})">${t("add_room")}</button>
+      </div>`).join("") || `<div class="empty">${t("no_data")}</div>`;
+  }catch(e){ toast(e.message); }
+}
+
+/* نافذة نموذج: collect تعيد البيانات، أو null إذا نقص حقل */
+function manageForm(title, fields, method, path, collect){
+  openModal(`<h3>${title}</h3>${fields}<button class="btn" id="g-save">${t("save")}</button>`);
+  const btn = document.getElementById("g-save");
+  btn.addEventListener("click", async ()=>{
+    const body = collect();
+    if(!body){ toast(t("required")); return; }
+    btn.disabled = true;
+    try{
+      await api(path, method, body);
+      toast(t("saved")); closeModal(); loadManage();
+    }catch(e){ toast(e.message); }
+    btn.disabled = false;
+  });
+}
+
+async function removeItem(kind, id){
+  if(!confirm(t("confirm_del"))) return;
+  try{
+    await api(`/api/${kind}/${id}`, "DELETE");
+    toast(t("deleted")); closeModal(); loadManage();
+  }catch(e){ toast(e.message); }
+}
+
+const val = id => document.getElementById(id).value.trim();
+const textField = (id, label, value="") =>
+  `<div class="field"><label>${label}</label><input id="${id}" value="${esc(value)}"></div>`;
+const numField = (id, label, value="") =>
+  `<div class="field"><label>${label}</label><input type="number" id="${id}" value="${esc(value)}" min="1" inputmode="decimal"></div>`;
+
+const bedsFields = (count, price) => `
+  ${numField("g-count", t("beds_count"), count)}
+  <div class="field"><label>${t("bed_kind")}</label>
+    <select id="g-bunk"><option value="">${t("single")}</option><option value="1">${t("bunk")}</option></select></div>
+  ${numField("g-price", `${t("bed_price")} (${t("aed")})`, price)}`;
+function collectBeds(){
+  const count = Number(val("g-count")), price = Number(val("g-price"));
+  return count && price ? {count, price, bunk: val("g-bunk") === "1"} : null;
+}
+
+function addApartment(){
+  manageForm(t("add_apt"), textField("g-name", t("apt_name")), "POST", "/api/apartments",
+    () => val("g-name") ? {name: val("g-name")} : null);
+}
+function editApartment(id){
+  const apt = apartmentsData.find(a => a.id === id);
+  manageForm(esc(apt.name), textField("g-name", t("apt_name"), apt.name), "PATCH", `/api/apartments/${id}`,
+    () => val("g-name") ? {name: val("g-name")} : null);
+}
+
+function addRoom(aptId){
+  const apt = apartmentsData.find(a => a.id === aptId);
+  const suggest = type => {
+    const base = T.ar[type], names = apt.rooms.map(r => r.name);
+    let name = base;
+    for(let n = 2; names.includes(name); n++) name = `${base} ${n}`;
+    return name;
+  };
+  manageForm(`${t("add_room")} — ${esc(apt.name)}`, `
+    <div class="field"><label>${t("room_type")}</label><select id="g-type">
+      ${["regular","master","hall"].map(k=>`<option value="${k}">${t(k)}</option>`).join("")}</select></div>
+    ${textField("g-name", t("room_name"), suggest("regular"))}
+    ${bedsFields(4, 500)}`, "POST", `/api/apartments/${aptId}/rooms`, () => {
+      const beds = collectBeds();
+      return beds && val("g-name") ? {name: val("g-name"), room_type: val("g-type"), ...beds} : null;
+    });
+  document.getElementById("g-type").addEventListener("change", e => {
+    document.getElementById("g-name").value = suggest(e.target.value);
+  });
+}
+function editRoom(id){
+  const {room} = findRoom(id);
+  manageForm(esc(room.name), `
+    ${textField("g-name", t("room_name"), room.name)}
+    ${numField("g-price", `${t("price_all")} (${t("aed")})`)}
+    <div class="sub">${t("price_hint")}</div>`, "PATCH", `/api/rooms/${id}`,
+    () => val("g-name") ? {name: val("g-name"), bed_price: Number(val("g-price")) || null} : null);
+}
+function addBeds(id){
+  const {room} = findRoom(id);
+  manageForm(`${t("add_beds")} — ${esc(room.name)}`, bedsFields(1, room.beds.length ? room.beds[0].price : 500),
+    "POST", `/api/rooms/${id}/beds`, collectBeds);
+}
+function editBed(id){
+  const b = findBed(id);
+  manageForm(`${t("bed")} ${esc(b.code)} — ${esc(b.apt)}`, `
+    ${textField("g-code", t("bed_code"), b.code)}
+    ${numField("g-price", `${t("bed_price")} (${t("aed")})`, b.price)}
+    <div class="sub">${t("price_hint")}</div>`, "PATCH", `/api/beds/${id}`,
+    () => val("g-code") && Number(val("g-price")) ? {code: val("g-code"), default_price: Number(val("g-price"))} : null);
+  document.getElementById("modal").insertAdjacentHTML("beforeend",
+    `<div style="height:10px"></div><button class="btn secondary" onclick="removeItem('beds', ${id})">${t("del")}</button>`);
+}
+
 /* ================= TENANTS ================= */
 async function loadTenants(){
   try{
@@ -655,20 +809,17 @@ async function loadActivity(){
 }
 
 /* ================= NAV ================= */
-document.querySelectorAll("nav button").forEach(btn=>{
-  btn.addEventListener("click", ()=>{
-    document.querySelectorAll("nav button").forEach(b=>b.classList.remove("active"));
-    btn.classList.add("active");
-    document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));
-    const v = btn.dataset.view;
-    document.getElementById("view-"+v).classList.add("active");
-    if(v==="dash") loadDash();
-    if(v==="tenants") loadTenants();
-    if(v==="payments") loadPayments();
-    if(v==="late") loadLate();
-    if(v==="activity") loadActivity();
-  });
-});
+const loaders = {dash:loadDash, manage:loadManage, tenants:loadTenants, payments:loadPayments, late:loadLate, activity:loadActivity};
+let currentView = "dash";
+function showView(v){
+  currentView = v;
+  const tab = v === "manage" ? "dash" : v;
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("active", b.dataset.view === tab));
+  document.querySelectorAll(".view").forEach(el=>el.classList.toggle("active", el.id === "view-"+v));
+  window.scrollTo(0, 0);
+  loaders[v]();
+}
+document.querySelectorAll("nav button").forEach(btn=>btn.addEventListener("click", ()=>showView(btn.dataset.view)));
 
 /* ================= EVENTS ================= */
 document.getElementById("login-btn").addEventListener("click", doLogin);
@@ -677,8 +828,11 @@ document.getElementById("logout-btn").addEventListener("click", logout);
 document.getElementById("lang-btn").addEventListener("click", ()=>{
   lang = lang==="ar" ? "en" : "ar";
   try{ localStorage.setItem("sakin_lang", lang); }catch(e){}
-  applyLang(); loadDash();
+  applyLang(); loaders[currentView]();
 });
+document.getElementById("manage-btn").addEventListener("click", ()=>showView("manage"));
+document.getElementById("manage-back").addEventListener("click", ()=>showView("dash"));
+document.getElementById("add-apt-btn").addEventListener("click", addApartment);
 document.getElementById("pay-month-filter").value = curMonth();
 document.getElementById("late-month").value = curMonth();
 document.getElementById("exp-from").value = curMonth();

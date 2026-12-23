@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    CheckConstraint, Column, Integer, String, Float, Date, DateTime, ForeignKey, Text, Boolean
+    CheckConstraint, Column, Integer, String, Float, Date, DateTime, ForeignKey, Text, Boolean, false
 )
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -10,6 +10,7 @@ class Apartment(Base):
     __tablename__ = "apartments"
     id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)          # شقة 1 / شقة 2
+    archived = Column(Boolean, nullable=False, default=False, server_default=false())  # محذوف مع حفظ سجله
     rooms = relationship("Room", back_populates="apartment", cascade="all, delete", order_by="Room.id")
 
 
@@ -19,6 +20,7 @@ class Room(Base):
     apartment_id = Column(Integer, ForeignKey("apartments.id"), nullable=False)
     name = Column(String(100), nullable=False)           # غرفة ماستر / غرفة عادية / الصالة
     room_type = Column(String(20), nullable=False)       # master / regular / hall
+    archived = Column(Boolean, nullable=False, default=False, server_default=false())  # محذوف مع حفظ سجله
     apartment = relationship("Apartment", back_populates="rooms")
     beds = relationship("Bed", back_populates="room", cascade="all, delete", order_by="Bed.id")
     contracts = relationship("Contract", back_populates="room")
@@ -32,6 +34,7 @@ class Bed(Base):
     position = Column(String(10), default="single")      # upper / lower / single
     default_price = Column(Float, nullable=False)        # 800 أو 500
     status = Column(String(20), default="vacant")        # vacant / occupied / maintenance
+    archived = Column(Boolean, nullable=False, default=False, server_default=false())  # محذوف مع حفظ سجله
     room = relationship("Room", back_populates="beds")
     contracts = relationship("Contract", back_populates="bed")
 
