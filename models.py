@@ -45,9 +45,13 @@ class Tenant(Base):
     name = Column(String(150), nullable=False)
     phone = Column(String(30), default="")
     id_number = Column(String(50), default="")           # رقم الهوية/الإقامة
+    nationality = Column(String(60), default="")
+    id_expiry = Column(Date)
+    emergency_contact = Column(String(150), default="")  # اسم ورقم قريب للطوارئ
     notes = Column(Text, default="")
+    archived = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(DateTime, default=datetime.utcnow)
-    contracts = relationship("Contract", back_populates="tenant")
+    contracts = relationship("Contract", back_populates="tenant", order_by="Contract.id")
 
 
 class Contract(Base):
@@ -65,12 +69,18 @@ class Contract(Base):
     monthly_rent = Column(Float, nullable=False)         # قد يختلف عن سعر السرير الافتراضي
     deposit = Column(Float, default=0)                   # التأمين
     deposit_returned = Column(Boolean, default=False)
-    status = Column(String(20), default="active")        # active / ended
+    status = Column(String(20), default="active")        # active / ended / cancelled
     notes = Column(Text, default="")
     tenant = relationship("Tenant", back_populates="contracts")
     bed = relationship("Bed", back_populates="contracts")
     room = relationship("Room", back_populates="contracts")
-    payments = relationship("Payment", back_populates="contract")
+    planned_end = Column(Date)                           # إشعار خروج، ولا يُنهي العقد
+    # العقد السابق عند النقل أو تغيير الإيجار: كل فترة لها إيجارها فلا تتغير الأشهر الماضية
+    previous_id = Column(Integer, ForeignKey("contracts.id", name="contracts_previous_id_fkey"))
+    previous = relationship("Contract", remote_side=[id])
+    payments = relationship("Payment", back_populates="contract", order_by="Payment.id")
+    charges = relationship("Charge", back_populates="contract", order_by="Charge.id")
+    settlements = relationship("Settlement", back_populates="contract", order_by="Settlement.id")
 
     @property
     def apartment(self):
@@ -93,7 +103,42 @@ class Payment(Base):
     method = Column(String(30), default="cash")          # cash / transfer / other
     paid_at = Column(DateTime, default=datetime.utcnow)
     notes = Column(Text, default="")
+    settlement_id = Column(Integer, ForeignKey("settlements.id", name="payments_settlement_id_fkey"))
+    voided_at = Column(DateTime)                         # دفعة ملغاة: تبقى في السجل ولا تُحسب
+    void_reason = Column(String(200))
     contract = relationship("Contract", back_populates="payments")
+
+
+class Charge(Base):
+    """رسوم إضافية على المستأجر (أضرار، كهرباء)؛ المبلغ السالب خصم."""
+    __tablename__ = "charges"
+    id = Column(Integer, primary_key=True)
+    contract_id = Column(Integer, ForeignKey("contracts.id"), nullable=False)
+    settlement_id = Column(Integer, ForeignKey("settlements.id"))
+    month = Column(String(7), nullable=False)
+    amount = Column(Float, nullable=False)
+    reason = Column(String(200), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    voided_at = Column(DateTime)
+    contract = relationship("Contract", back_populates="charges")
+
+
+class Settlement(Base):
+    """تصفية الخروج: ما للمستأجر (تأمين وزائد) وما عليه (إيجار وأضرار)."""
+    __tablename__ = "settlements"
+    id = Column(Integer, primary_key=True)
+    contract_id = Column(Integer, ForeignKey("contracts.id"), nullable=False)
+    end_date = Column(Date, nullable=False)
+    deposit = Column(Float, nullable=False)
+    credit = Column(Float, nullable=False)               # مدفوع زائد
+    owed = Column(Float, nullable=False)                 # إيجار ورسوم غير مدفوعة، دون الأضرار
+    damages = Column(Float, nullable=False)
+    damages_reason = Column(String(200), nullable=False)
+    refund = Column(Float, nullable=False)               # رُدّ للمستأجر
+    still_owed = Column(Float, nullable=False)           # بقي عليه
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    voided_at = Column(DateTime)
+    contract = relationship("Contract", back_populates="settlements")
 
 
 class ActivityLog(Base):

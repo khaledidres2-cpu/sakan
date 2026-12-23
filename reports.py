@@ -48,7 +48,8 @@ def _total(rows, keys, label_key):
     return {label_key: "الإجمالي", **{k: round(sum(r[k] for r in rows), 2) for k in keys}}
 
 
-def build_accounts_workbook(statement: list[dict], payments: list[dict]) -> bytes:
+def build_accounts_workbook(statement: list[dict], payments: list[dict],
+                            deposits: list[dict]) -> bytes:
     groups = defaultdict(lambda: dict.fromkeys(SUMS, 0))
     for row in statement:
         for key in SUMS:
@@ -64,13 +65,19 @@ def build_accounts_workbook(statement: list[dict], payments: list[dict]) -> byte
                summary, _total(summary, SUMS, "month"))
     _add_sheet(book, "كشف المستأجرين", [
         ("month", "الشهر", 12), ("tenant", "المستأجر", 26), ("phone", "الهاتف", 16),
-        ("unit", "السكن", 30), ("status", "الحالة", 10), ("rent", "الإيجار الشهري", 15), *amounts,
-    ], statement, _total(statement, SUMS, "month"))
+        ("unit", "السكن", 30), ("status", "الحالة", 10), ("rent", "الإيجار الشهري", 15),
+        ("rent_due", "إيجار الأيام", 14), ("charges", "رسوم وخصم", 12), *amounts,
+    ], statement, _total(statement, ("rent_due", "charges", *SUMS), "month"))
     _add_sheet(book, "الدفعات", [
         ("receipt_no", "رقم الإيصال", 17), ("paid_at", "تاريخ الاستلام", 18),
         ("month", "عن شهر", 12), ("tenant", "المستأجر", 26), ("unit", "السكن", 30),
-        ("method", "طريقة الدفع", 13), ("amount", "المبلغ", 13),
+        ("method", "طريقة الدفع", 14), ("amount", "المبلغ", 13), ("notes", "ملاحظات", 26),
     ], payments, _total(payments, ["amount"], "receipt_no"))
+    _add_sheet(book, "التأمينات", [
+        ("tenant", "المستأجر", 26), ("unit", "السكن", 30), ("start", "الدخول", 13),
+        ("end", "الخروج", 13), ("deposit", "التأمين", 12), ("held", "محتفظ به الآن", 14),
+        ("damages", "أضرار", 11), ("refund", "رُدّ عند الخروج", 15),
+    ], deposits, _total(deposits, ("deposit", "held", "damages", "refund"), "tenant"))
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()

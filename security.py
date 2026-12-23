@@ -97,11 +97,16 @@ def check_password(request: Request, password: str) -> None:
     _failed_logins.pop(ip, None)
 
 
-# ---------------------- روابط الإيصالات ----------------------
+# ---------------------- روابط المستندات ----------------------
+# التوقيع يسمح بإرسال الرابط للمستأجر دون أن يخمّن روابط غيره
+
+def document_url(kind: str, item_id: int) -> str:
+    return f"/{kind}/{item_id}?sig={_sign(f'{kind}:{item_id}')}"
+
 
 def receipt_url(payment_id: int) -> str:
-    return f"/receipt/{payment_id}?sig={_sign(f'receipt:{payment_id}')}"
+    return document_url("receipt", payment_id)
 
 
-def receipt_signature_is_valid(payment_id: int, signature: str) -> bool:
-    return _same(signature, _sign(f"receipt:{payment_id}"))
+def document_signature_is_valid(kind: str, item_id: int, signature: str) -> bool:
+    return _same(signature, _sign(f"{kind}:{item_id}"))
