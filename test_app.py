@@ -142,3 +142,15 @@ def test_contract_rules(api):
     assert contract(api, second, bed=2).status_code == 400
     assert api.post(f"/api/contracts/{cid}/end", json={"end_date": "2026-03-09"}).status_code == 400
     assert api.post("/api/tenants", json={"name": "  "}).status_code == 422
+
+
+def test_login_limit_uses_cloudflare_ip_on_render(anon, monkeypatch):
+    def attempt(ip, password="خطأ"):
+        return anon.post("/api/login", json={"password": password},
+                         headers={"CF-Connecting-IP": ip}).status_code
+
+    monkeypatch.setenv("RENDER", "true")
+    for _ in range(security.MAX_FAILED_LOGINS):
+        attempt("1.1.1.1")
+    assert attempt("1.1.1.1", "كلمة-اختبار") == 429
+    assert attempt("2.2.2.2", "كلمة-اختبار") == 200

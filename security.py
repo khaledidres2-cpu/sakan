@@ -67,9 +67,10 @@ def token_is_valid(token: str) -> bool:
 # ---------------------- الدخول ----------------------
 
 def _client_ip(request: Request) -> str:
-    # الترويسة يضبطها وسيط Railway؛ خارج Railway يمكن للعميل تزويرها فلا نثق بها
-    if os.getenv("RAILWAY_ENVIRONMENT_NAME") or os.getenv("RAILWAY_ENVIRONMENT"):
-        real_ip = request.headers.get("x-real-ip")
+    # على Render يصل الطلب عبر Cloudflare الذي يضبط هذه الترويسة؛
+    # أما X-Forwarded-For فيمكن للعميل تزويرها. خارج Render لا نثق بأي منهما.
+    if os.getenv("RENDER"):
+        real_ip = request.headers.get("cf-connecting-ip")
         if real_ip:
             return real_ip
     return request.client.host if request.client else "unknown"
